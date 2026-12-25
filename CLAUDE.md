@@ -22,7 +22,7 @@ Known gap: on the player display, fog uses every token's sight, so a monster tok
 
 Nothing to build. Open `index.html`, or serve the folder with `python -m http.server 8765` to exercise the service worker and install.
 
-Run every browser check with `node tests/run.mjs`. It needs Node 22 or later and Chrome. It serves the repository on port 8799, drives headless Chrome through seven suites and prints one total. The count on 2026-12-25 was 439 passed, 0 failed. The `server` suite starts its own servers on free ports with temporary data folders.
+Run every browser check with `node tests/run.mjs`. It needs Node 22 or later and Chrome. It serves the repository on port 8799, drives headless Chrome through seven suites and prints one total. The count on 2026-12-25 was 440 passed, 0 failed. The `server` suite starts its own servers on free ports with temporary data folders.
 
 Start the server by hand with `node server/server.js`, then open `http://localhost:8777/`. Run one suite with `node tests/run.mjs doors-undo`. Set `CHROME_PATH` when Chrome is not in its default Windows folder, and `BMF_PORT` to change the port.
 

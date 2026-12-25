@@ -4,7 +4,7 @@
   const U = B.util;
   const $ = id => document.getElementById(id);
   const GROUP_KEY = 'bmf.groups', MAX_GROUPS = 40, MAX_GROUP_ITEMS = 200;
-  const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', PENDING_REV = 'bmf.pending.rev', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
+  const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', LEFT = 'bmf.left.', LEFT_REV = 'bmf.leftrev.', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
   const MAX_WALLS = B.io.MAX_WALLS;
   const DISPLAY = /[?&]display=1(&|$)/.test(location.search); // this window is the player display
   const BLOCKERS = { pillar: 1, statue: 1, rock: 1, tree: 1, pine: 1 }; // objects that block sight when first placed
@@ -55,16 +55,22 @@
   function saveNow() {
     clearTimeout(saveTimer); saveTimer = 0;
     if (!S || DISPLAY) return saveChain;
-    const s = S;
+    const s = S, n = ++saveSeq;
     writing++;
-    saveChain = saveChain.then(() => stale ? null : pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(() => { saveWarned = false; if (leftCopy === s.id) { leftCopy = null; store.del(PENDING_KEY); store.del(PENDING_REV); } }, e => {
+    saveChain = saveChain.then(() => stale ? SKIPPED : pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(r => {
+      if (r === SKIPPED) return;
+      saveWarned = false;
+      /* Only a save that began after the leave-time copy was written holds everything in it. */
+      if (leftSeq.get(s.id) < n) { leftSeq.delete(s.id); store.del(LEFT + s.id); store.del(LEFT_REV + s.id); }
+    }, e => {
       if (e && e.code === 'conflict') { if (!stale) { stale = true; conflict(s); } return; }
       if (!saveWarned) { saveWarned = true; toast(B.net.on ? 'The server did not save the table. Export a scene file to keep it.' : 'This device is out of storage, so the table was not saved. Export a scene file to keep it.', true); }
     }).then(() => { writing--; });
     return saveChain;
   }
   /* The server refused a save because another device saved this table after this one opened it. The dungeon master picks which copy stays. */
-  let stale = false, leftCopy = null, heldCopy = false; // leftCopy: the table whose leave-time copy this page wrote. heldCopy: an older copy is still waiting
+  let stale = false, saveSeq = 0;
+  const SKIPPED = {}, leftSeq = new Map(); // leftSeq: for each table, the point in the order of saves at which its leave-time copy was written
   const HERE = B.net.on ? 'The server' : 'This device', WHERE = B.net.on ? 'on the server' : 'on this device';
   async function conflict(s) {
     const keep = await ask('"' + s.name + '" was saved from another device after this one opened it. Keep the copy on this device and replace the other one?', 'Keep this copy');
@@ -73,11 +79,10 @@
     try { await B.db.save(summary(s), s, true); stale = false; toast('This copy replaced the other one'); }
     catch (e) { toast('The server did not save the table. Export a scene file to keep it.', true); }
   }
-  /* A page that is closing may not finish a database write. A copy in localStorage covers that, and the next visit moves it into the saved list. */
+  /* A page that is closing may not finish a write. A copy in localStorage covers that, one per table, and the next visit moves it into the saved list. */
   function saveOnLeave() {
     if (!S || stale || !(saveTimer || writing)) return;
-    /* An earlier copy that could not be stored yet keeps its place. The next visit tries it again. */
-    try { if (!pristine(S) && !heldCopy) { store.set(PENDING_KEY, JSON.stringify(S)); store.set(PENDING_REV, String(B.db.rev(S.id))); leftCopy = S.id; } } catch (e) { /* too large for localStorage: the database write still runs */ }
+    try { if (!pristine(S)) { store.set(LEFT + S.id, JSON.stringify(S)); store.set(LEFT_REV + S.id, String(B.db.rev(S.id))); leftSeq.set(S.id, ++saveSeq); } } catch (e) { /* too large for localStorage: the database write still runs */ }
     saveNow();
   }
   /* Turns stored data into a valid table, or null when it is not one. */
@@ -96,15 +101,17 @@
   }
   /* Moves the single table of earlier versions into the saved list. */
   async function migrate() {
-    for (const key of [SAVE_KEY, PENDING_KEY]) {
-      const old = store.get(key);
+    let left = [];
+    try { left = Object.keys(localStorage).filter(k => k.indexOf(LEFT) === 0); } catch (e) { /* storage unavailable */ }
+    for (const key of [SAVE_KEY, PENDING_KEY].concat(left)) {
+      const old = store.get(key), revKey = key.indexOf(LEFT) === 0 ? LEFT_REV + key.slice(LEFT.length) : null;
       if (!old) continue;
       let s = null;
       try { s = normalise(JSON.parse(old)); } catch (e) { /* unreadable save */ }
       try {
         if (s && !pristine(s)) {
           if (key === SAVE_KEY && s.name === DEFAULT_NAME) s.name = 'My table';
-          if (key === PENDING_KEY) B.db.setRev(s.id, parseInt(store.get(PENDING_REV), 10)); // the revision this copy was made from
+          if (key !== SAVE_KEY) B.db.setRev(s.id, revKey ? parseInt(store.get(revKey), 10) : NaN); // the revision this copy was made from, when it is known
           try { await B.db.save(summary(s), s); }
           catch (e) {
             if (e.code !== 'conflict') throw e;
@@ -113,10 +120,9 @@
             if (JSON.stringify(cur) !== old) { s.id = U.uid(); s.name = s.name.slice(0, 28) + ' (recovered)'; await B.db.add(summary(s), s); }
           }
         }
-        store.del(key); if (key === PENDING_KEY) store.del(PENDING_REV);
-      } catch (e) { /* the copy stays where it is */ }
+        store.del(key); if (revKey) store.del(revKey);
+      } catch (e) { /* the copy stays where it is, and the next visit tries again */ }
     }
-    heldCopy = store.get(PENDING_KEY) !== null;
   }
   function changed() { ver++; save(); requestRender(); queueDisplay(); }
 
@@ -2171,9 +2177,10 @@
     await migrate(); await refreshLobby();
     /* The address a television or tablet opens. A server that accepts only this computer has none to give. */
     const here = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname), host = here && info.addresses[0] ? info.addresses[0] + ':' + info.port : location.host;
-    $('netDisplay').hidden = false; $('netDisplayUrl').hidden = info.local;
+    const none = info.local && here; // reached on this computer's own name, and no other address is open
+    $('netDisplay').hidden = false; $('netDisplayUrl').hidden = none;
     $('netDisplayUrl').value = location.protocol + '//' + host + location.pathname + '?display=1' + (info.displayKey ? '&k=' + info.displayKey : '');
-    $('netDisplayNote').textContent = info.local ? 'The server accepts only this computer. Start it with a password and --host 0.0.0.0 to show the map on another device.'
+    $('netDisplayNote').textContent = none ? (info.proxy ? 'Open this page through the proxy address to get the display address for another device.' : 'The server accepts only this computer. Start it with a password and --host 0.0.0.0 to show the map on another device.')
       : 'Open this address on the television or tablet. It shows what players may see and cannot change anything.';
     const mine = await B.dbLocal.list().catch(() => []);
     $('btnUpload').hidden = !mine.length;

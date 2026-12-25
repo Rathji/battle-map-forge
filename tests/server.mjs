@@ -132,7 +132,7 @@ try {
   for (let i = 0; i < 15; i++) await call(proxied.url, 'api/login', { method: 'POST', body: 'password=x', type: 'text/plain' });
   r = await call(proxied.url, 'api/login', { method: 'POST', body: { password: secret } });
   ok('plain-text posts do not use up tries', r.status === 200);
-  ok('a proxied server offers the display address', (await call(proxied.url, 'api/info', { token: r.body.token })).body.local === false);
+  ok('a proxied server offers the display address', (await call(proxied.url, 'api/info', { token: r.body.token })).body.proxy === true && (await call(open.url, 'api/info')).body.proxy === false);
   const changed = await create(options(['--port', '0', '--data', proxied.data], { BMF_PASSWORD: secret + 'x' }));
   ok('display key changes with the password', changed.displayKey.length === 24 && changed.displayKey !== proxied.key);
 
@@ -192,14 +192,19 @@ try {
 
   /* Edits caught by a closing page come back as a table of their own when the server has moved on. */
   const cur = (await call(site.url, 'api/tables/' + id, { token })).body;
-  await a.ev(`(()=>{const s=${JSON.stringify(Object.assign({}, cur.data, { name: 'Late edit' }))};localStorage.setItem('bmf.pending',JSON.stringify(s));localStorage.setItem('bmf.pending.rev','1');})()`);
+  await a.ev(`(()=>{const s=${JSON.stringify(Object.assign({}, cur.data, { name: 'Late edit' }))};localStorage.setItem('bmf.left.'+s.id,JSON.stringify(s));localStorage.setItem('bmf.leftrev.'+s.id,'1');})()`);
   await a.goto(site.url); await a.sleep(900);
   let all = (await call(site.url, 'api/tables', { token })).body;
   ok('older leave-time copy becomes its own table', all.some(t => t.name === 'Late edit (recovered)') && all.find(t => t.id === id).name === 'From A again', all.map(t => t.name));
-  ok('leave-time copy is cleared', await a.ev(`localStorage.getItem('bmf.pending')===null && localStorage.getItem('bmf.pending.rev')===null`));
-  await a.ev(`(()=>{localStorage.setItem('bmf.pending',${JSON.stringify(JSON.stringify(cur.data))});localStorage.setItem('bmf.pending.rev','1');})()`);
+  ok('leave-time copy is cleared', await a.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
+  await a.ev(`(()=>{localStorage.setItem('bmf.left.'+${JSON.stringify(id)},${JSON.stringify(JSON.stringify(cur.data))});localStorage.setItem('bmf.leftrev.'+${JSON.stringify(id)},'1');})()`);
   await a.goto(site.url); await a.sleep(900);
-  ok('a copy the server already holds adds nothing', (await call(site.url, 'api/tables', { token })).body.length === all.length);
+  ok('a copy the server already holds adds nothing', (await call(site.url, 'api/tables', { token })).body.length === all.length && await a.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
+  /* Copies are kept per table, and one that cannot be stored yet does not block the others. */
+  await a.ev(`(()=>{localStorage.setItem('bmf.left.bad','{not json');localStorage.setItem('bmf.pending',JSON.stringify(Object.assign(${JSON.stringify(cur.data)},{id:'legacy1',name:'Legacy copy'})));})()`);
+  await a.goto(site.url); await a.sleep(900);
+  ok('a legacy single copy is still stored', (await call(site.url, 'api/tables', { token })).body.some(t => t.id === 'legacy1' && t.name === 'Legacy copy'));
+  all = (await call(site.url, 'api/tables', { token })).body;
 
   /* A copy in the browser never replaces a table the server holds. */
   await a.ev(`BMF.dbLocal.save({id:${JSON.stringify(id)},name:'Stale local',updated:1,tokens:6,cols:22,rows:17},Object.assign(${JSON.stringify(cur.data)},{name:'Stale local'}))`);

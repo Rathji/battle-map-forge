@@ -97,7 +97,7 @@ async function create(o) {
     const parts = url.pathname.split('/').slice(2), m = req.method, ip = req.socket.remoteAddress || '';
     if (parts[0] === 'info' && m === 'GET') {
       const ok = authed(req);
-      return send(res, 200, Object.assign({ app: 'bmf', api: 1, password: !!o.password, authed: ok }, ok ? { displayKey, local: local && !o.allow.length, addresses: lanAddresses(), port: server.address().port } : {}));
+      return send(res, 200, Object.assign({ app: 'bmf', api: 1, password: !!o.password, authed: ok }, ok ? { displayKey, local, proxy: o.allow.length > 0, addresses: lanAddresses(), port: server.address().port } : {}));
     }
     if (parts[0] === 'login' && m === 'POST') {
       if (blocked(ip)) return send(res, 429, { error: 'Too many wrong passwords. Wait 5 minutes.' });

@@ -75,7 +75,7 @@ try {
   await b.goto(URL0); await b.sleep(300);
   await clickEl('#btnGotIt'); await clickEl('#btnContinue'); await b.sleep(700);
   ok('edit made right before reload is kept', await st(`S.tokens.some(t=>t.name==='Late Arrival')`) && (await st('S.name')) === name0, await J('S.tokens.map(t=>t.name)'));
-  ok('leave-time copy cleared after it is stored', await b.ev(`localStorage.getItem('bmf.pending')===null`));
+  ok('leave-time copy cleared after it is stored', await b.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
 
   // ---------- board resize ----------
   await clickEl('#btnLobby'); await b.sleep(400); await clickEl('#btnNew'); await b.sleep(700);
