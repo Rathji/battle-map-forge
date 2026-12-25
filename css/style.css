@@ -133,6 +133,12 @@ code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .log div { padding: 1px 0; }
 .log time { color: #7d7196; margin-right: 8px; font-variant-numeric: tabular-nums; }
 
+.measure-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.measure-bar .seg button { padding: 6px 11px; font-size: 13px; }
+.display-hint { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: calc(100% - 32px); background: rgba(23,16,34,.95); border: 1px solid var(--gold); color: var(--gold2); padding: 8px 16px; border-radius: 9px; font-size: 14px; text-align: center; pointer-events: none; }
+body.display .topbar, body.display .toolbar, body.display .below, body.display .sidebar, body.display .sideback, body.display .fab, body.display .mapctl, body.display .banner, body.display .toasts, body.display .modal-back { display: none !important; }
+body.display .mapwrap { position: fixed; inset: 0; border: 0; border-radius: 0; }
+
 /* Sidebar */
 .sidebar { min-height: 0; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); }
 .tabs { display: flex; border-bottom: 1px solid var(--line); flex: none; }

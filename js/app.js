@@ -5,7 +5,10 @@
   const $ = id => document.getElementById(id);
   const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
   const MAX_WALLS = B.io.MAX_WALLS;
+  const DISPLAY = /[?&]display=1(&|$)/.test(location.search); // this window is the player display
+  const FEET = 5, SHAPES = ['ruler', 'circle', 'cone', 'line', 'cube'];
   const HINTS = {
+    measure: 'Drag on the map to measure. Each cell is 5 feet. A click clears the measurement.',
     move: 'Drag a token to move it. Drag its corner handle to resize it. Drag empty space to pan.',
     walls: 'Drag from one grid corner to another to draw a wall.',
     erase: 'Click a wall to delete it.'
@@ -21,7 +24,7 @@
   let active = false;      // true while the table screen is showing
   let ver = 0;             // bumped on every table change; caches key off it
   let playerName = (store.get(NAME_KEY) || '').trim() || 'Dungeon Master';
-  const ui = { mode: 'move', sel: null, hover: null, hoverWall: null, pv: false, tab: 'notes', psel: null, phover: null,
+  const ui = { mode: 'move', sel: null, hover: null, hoverWall: null, pv: false, tab: 'notes', psel: null, phover: null, measure: null, shape: 'ruler',
     build: { tool: 'select', key: null, several: false, snap: true, keep: true, size: 1 } };
   const K = B.kit;
   const view = { x: 0, y: 0, z: 32 };
@@ -43,11 +46,11 @@
   /* A table nobody has touched is not worth a place in the saved list. */
   const pristine = s => !s.tokens.length && !s.walls.length && !hasDesign(s) && !s.assets.length && !s.notes.length && s.map.id === 'dungeon' && !s.fog && !s.ended && s.cols === 22 && s.rows === 17 && s.name === DEFAULT_NAME;
   const summary = s => ({ id: s.id, name: s.name, updated: Date.now(), tokens: s.tokens.length, cols: s.cols, rows: s.rows });
-  function save() { if (!S) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 200); }
+  function save() { if (!S || DISPLAY) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 200); }
   /* Writes run one after another, so an older copy never lands on top of a newer one. */
   function saveNow() {
     clearTimeout(saveTimer); saveTimer = 0;
-    if (!S) return saveChain;
+    if (!S || DISPLAY) return saveChain;
     const s = S;
     writing++;
     saveChain = saveChain.then(() => pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(() => { saveWarned = false; store.del(PENDING_KEY); }, () => {
@@ -88,7 +91,139 @@
       } catch (e) { /* the copy stays where it is */ }
     }
   }
-  function changed() { ver++; save(); requestRender(); }
+  function changed() { ver++; save(); requestRender(); queueDisplay(); }
+
+  /* ---------- Player display: a second window on this device, fed by window messages ---------- */
+  let disp = null, dispSent = null, dispTimer = 0;
+  const displayOpen = () => !!disp && !disp.closed;
+  function syncDisplayBtn() { $('btnDisplay').setAttribute('aria-pressed', String(displayOpen())); }
+  function queueDisplay() { if (!DISPLAY && displayOpen() && !dispTimer) dispTimer = setTimeout(pushDisplay, 40); }
+  /* Sends what players may see. Notes, the log and hit points stay in this window. Large images go only when they change. */
+  function pushDisplay(full) {
+    clearTimeout(dispTimer); dispTimer = 0;
+    if (!displayOpen()) return syncDisplayBtn();
+    try {
+      if (!S || !active) { dispSent = null; disp.postMessage({ bmf: 'idle' }, '*'); return; }
+      if (full === true || !dispSent) dispSent = { src: undefined, akey: null };
+      const msg = { bmf: 'state', measure: ui.measure, S: { cols: S.cols, rows: S.rows, walls: S.walls, fog: S.fog, initCurrent: S.initCurrent, initAsc: S.initAsc, tiles: S.tiles, props: S.props,
+        tokens: S.tokens.map(t => Object.assign({}, t, { hp: 0 })), map: { id: S.map.id } } };
+      if (dispSent.src !== S.map.src) { msg.src = S.map.src || null; dispSent.src = S.map.src; }
+      const akey = S.assets.map(a => a.id).join();
+      if (dispSent.akey !== akey) { msg.assets = S.assets; dispSent.akey = akey; }
+      disp.postMessage(msg, '*');
+    } catch (e) { /* the display window went away */ }
+  }
+  function toggleDisplay() {
+    if (displayOpen()) { try { disp.close(); } catch (e) { /* already closed */ } disp = null; syncDisplayBtn(); toast('Player display closed'); return; }
+    disp = window.open(location.href.split(/[?#]/)[0] + '?display=1', 'bmfDisplay', 'popup,width=1280,height=760');
+    dispSent = null;
+    if (!disp) { toast('The browser blocked the new window. Allow pop-ups for this page, then try again.', true); return; }
+    syncDisplayBtn(); toast('Player display opened. Move it to the second screen and press F11 there.');
+  }
+  function cleanMeasure(m) {
+    if (!m || typeof m !== 'object' || SHAPES.indexOf(m.shape) < 0) return null;
+    const v = [m.x1, m.y1, m.x2, m.y2].map(n => U.num(n, NaN));
+    return v.some(n => !Number.isFinite(n) || Math.abs(n) > 1000) ? null : { shape: m.shape, x1: v[0], y1: v[1], x2: v[2], y2: v[3] };
+  }
+  function startDisplay() {
+    const hint = $('displayHint'), WAIT = 'Waiting for the dungeon master to open a table.', keep = { src: null, assets: [] };
+    let hideTimer = 0;
+    document.title = 'Battle-Map-Forge player display';
+    $('lobby').hidden = true; $('table').hidden = false;
+    hint.textContent = WAIT; hint.hidden = false;
+    window.addEventListener('message', e => {
+      const d = e.data;
+      if (!window.opener || e.source !== window.opener || !d || typeof d !== 'object') return;
+      if (d.bmf === 'idle') {
+        S = null; active = false; clearTimeout(hideTimer); hint.textContent = WAIT; hint.hidden = false;
+        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#08060d'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
+      if (d.bmf !== 'state' || !d.S || typeof d.S !== 'object') return;
+      if ('src' in d) keep.src = typeof d.src === 'string' ? d.src : null;
+      if (Array.isArray(d.assets)) { keep.assets = d.assets; for (const k of [...bmpCache.keys()]) if (k.indexOf('a:') === 0) bmpCache.delete(k); }
+      const id = d.S.map && B.maps.isBuiltIn(d.S.map.id) ? d.S.map.id : keep.src ? 'custom' : 'dungeon';
+      const s = normalise(Object.assign({}, d.S, { map: { id, name: '', src: id === 'custom' ? keep.src : null }, assets: keep.assets, notes: [], log: [], name: 'Display' }));
+      if (!s) return;
+      const old = S, sized = !old || old.cols !== s.cols || old.rows !== s.rows, mapChanged = !old || old.map.id !== s.map.id || old.map.src !== s.map.src;
+      S = s; active = true; ui.pv = true; ui.sel = null; ui.measure = cleanMeasure(d.measure); ver++; tileDirty = true;
+      if (sized) { rpos.clear(); autoFit = true; resize(); fit(); }
+      if (mapChanged) refreshBg();
+      if (!old) { hint.textContent = 'Player display. Press F11 for full screen. Drag to pan, scroll to zoom, F to fit.'; clearTimeout(hideTimer); hideTimer = setTimeout(() => { hint.hidden = true; }, 7000); }
+      requestRender();
+    });
+    const hello = () => { try { if (window.opener) window.opener.postMessage({ bmf: 'hello', have: !!S }, '*'); } catch (e) { /* the opener went away */ } };
+    hello(); setInterval(hello, 2500);
+  }
+  if (!DISPLAY) window.addEventListener('message', e => {
+    const d = e.data;
+    if (!d || d.bmf !== 'hello' || !e.source) return;
+    if (e.source !== disp) { if (e.origin !== window.origin) return; disp = e.source; dispSent = null; } // a reloaded table adopts its display again
+    if (!d.have) dispSent = null;
+    if (!dispSent) pushDisplay(true);
+    syncDisplayBtn();
+  });
+
+  /* ---------- Measuring: a ruler and area templates ---------- */
+  /* Returns the label, outline and covered cells of a measurement. Distances count a diagonal step as one cell. */
+  function measureInfo(m) {
+    const dx = m.x2 - m.x1, dy = m.y2 - m.y1, d = Math.hypot(dx, dy), n = Math.max(1, Math.round(d)), ux = d ? dx / d : 1, uy = d ? dy / d : 0;
+    if (m.shape === 'ruler') { const c = Math.round(Math.max(Math.abs(dx), Math.abs(dy))); return { label: c * FEET + ' ft · ' + c + (c === 1 ? ' cell' : ' cells'), cells: [] }; }
+    let poly = null, r = 0, label;
+    if (m.shape === 'circle') { r = n; label = n * FEET + ' ft radius'; }
+    else if (m.shape === 'cone') { poly = [[m.x1, m.y1], [m.x1 + ux * n - uy * n / 2, m.y1 + uy * n + ux * n / 2], [m.x1 + ux * n + uy * n / 2, m.y1 + uy * n - ux * n / 2]]; label = n * FEET + ' ft cone'; }
+    else if (m.shape === 'line') { poly = [[m.x1 - uy / 2, m.y1 + ux / 2], [m.x1 + ux * n - uy / 2, m.y1 + uy * n + ux / 2], [m.x1 + ux * n + uy / 2, m.y1 + uy * n - ux / 2], [m.x1 + uy / 2, m.y1 - ux / 2]]; label = n * FEET + ' ft line'; }
+    else { const s = Math.max(1, Math.round(Math.max(Math.abs(dx), Math.abs(dy)))), ex = m.x1 + (dx < 0 ? -s : s), ey = m.y1 + (dy < 0 ? -s : s); poly = [[m.x1, m.y1], [ex, m.y1], [ex, ey], [m.x1, ey]]; label = s * FEET + ' ft cube'; }
+    const xs = poly ? poly.map(p => p[0]) : [m.x1 - r, m.x1 + r], ys = poly ? poly.map(p => p[1]) : [m.y1 - r, m.y1 + r], cells = [];
+    const inside = (px, py) => {
+      if (!poly) return (px - m.x1) * (px - m.x1) + (py - m.y1) * (py - m.y1) <= r * r + 1e-9;
+      let sign = 0;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length], c = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
+        if (Math.abs(c) < 1e-9) return false; // a centre on the outline is outside
+        if (sign && (c > 0) !== (sign > 0)) return false;
+        sign = c;
+      }
+      return true;
+    };
+    for (let y = Math.max(0, Math.floor(Math.min(...ys))); y < Math.min(S.rows, Math.ceil(Math.max(...ys))); y++)
+      for (let x = Math.max(0, Math.floor(Math.min(...xs))); x < Math.min(S.cols, Math.ceil(Math.max(...xs))); x++) if (inside(x + 0.5, y + 0.5)) cells.push(x, y);
+    return { label, cells, poly, r };
+  }
+  function drawMeasure(c, z) {
+    const m = ui.measure;
+    if (!m) return;
+    const i = measureInfo(m), ruler = m.shape === 'ruler';
+    c.fillStyle = 'rgba(232,92,60,.3)';
+    for (let k = 0; k < i.cells.length; k += 2) c.fillRect(i.cells[k] * z, i.cells[k + 1] * z, z, z);
+    c.lineWidth = Math.max(2, z * 0.07); c.lineJoin = 'round'; c.lineCap = 'round';
+    c.strokeStyle = ruler ? '#f0d98a' : '#ffb09a';
+    c.beginPath();
+    if (ruler) { c.moveTo(m.x1 * z, m.y1 * z); c.lineTo(m.x2 * z, m.y2 * z); }
+    else if (i.poly) { i.poly.forEach((p, k) => (k ? c.lineTo(p[0] * z, p[1] * z) : c.moveTo(p[0] * z, p[1] * z))); c.closePath(); }
+    else c.arc(m.x1 * z, m.y1 * z, i.r * z, 0, Math.PI * 2);
+    c.save(); c.strokeStyle = 'rgba(12,8,18,.8)'; c.lineWidth += 3; c.stroke(); c.restore(); c.stroke();
+    c.fillStyle = c.strokeStyle;
+    for (const p of ruler ? [[m.x1, m.y1], [m.x2, m.y2]] : [[m.x1, m.y1]]) { c.beginPath(); c.arc(p[0] * z, p[1] * z, Math.max(3.5, z * 0.11), 0, Math.PI * 2); c.fill(); }
+    const fs = U.clamp(z * 0.36, 12, 18), lx = (ruler ? m.x2 : m.x1) * z, ly = (ruler ? m.y2 : m.y1) * z - fs * 1.5;
+    c.font = '700 ' + fs + 'px system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    const w = c.measureText(i.label).width + fs, h = fs + 8;
+    c.fillStyle = 'rgba(12,8,18,.92)'; rr(c, lx - w / 2, ly - h / 2, w, h, h / 2); c.fill();
+    c.strokeStyle = ruler ? '#f0d98a' : '#ffb09a'; c.lineWidth = 1.5; c.stroke();
+    c.fillStyle = '#fff'; c.fillText(i.label, lx, ly + 0.5);
+    c.lineCap = 'butt'; c.lineJoin = 'miter';
+  }
+  function setMeasure(m) { ui.measure = m; $('btnMeasureClear').disabled = !m; requestRender(); queueDisplay(); }
+  function setShape(s) {
+    ui.shape = s;
+    for (const b of $('shapeSeg').children) b.classList.toggle('on', b.dataset.shape === s);
+  }
+  /* A ruler runs between cell centres. A line starts on a half cell, so it can leave the middle of a cell edge. Other templates start on a grid corner. */
+  function measureStart(w) {
+    const x = U.clamp(w.x, 0, S.cols), y = U.clamp(w.y, 0, S.rows);
+    if (ui.shape === 'line') return { x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2 };
+    return ui.shape === 'ruler' ? { x: Math.min(S.cols - 1, Math.floor(x)) + 0.5, y: Math.min(S.rows - 1, Math.floor(y)) + 0.5 } : { x: Math.round(x), y: Math.round(y) };
+  }
 
   /* ---------- Toasts, dialogs, log ---------- */
   function toast(msg, err) {
@@ -763,6 +898,7 @@
         c.restore();
       }
     }
+    drawMeasure(c, z);
     if (ui.mode === 'erase' && ui.hoverWall) {
       const w = S.walls.find(w => w.id === ui.hoverWall);
       if (w) {
@@ -844,7 +980,7 @@
   /* ---------- Pointer input ---------- */
   function setCursor(c) { if (canvas.style.cursor !== c) canvas.style.cursor = c; }
   function idleCursor(w) {
-    if (ui.mode === 'walls') return setCursor('crosshair');
+    if (ui.mode === 'walls' || ui.mode === 'measure') return setCursor('crosshair');
     if (ui.mode === 'erase') return setCursor(ui.hoverWall ? 'pointer' : 'default');
     if (ui.mode === 'build') {
       if (ui.build.tool !== 'select') return setCursor('crosshair');
@@ -881,8 +1017,11 @@
     }
     if (ptrs.size > 2) return;
     const w = wp(p), touch = e.pointerType !== 'mouse';
-    if (e.button === 1 || e.button === 2) return pan(e, p);
-    if (ui.mode === 'move') {
+    if (e.button === 1 || e.button === 2 || DISPLAY) return pan(e, p);
+    if (ui.mode === 'measure') {
+      const o = measureStart(w);
+      gesture = { type: 'measure', id: e.pointerId, sx: p.x, sy: p.y, ox: o.x, oy: o.y, moved: false };
+    } else if (ui.mode === 'move') {
       const hh = hitHandle(w, touch);
       if (hh) {
         if (!canEdit()) return;
@@ -947,7 +1086,7 @@
       return;
     }
     if (!g) {
-      if (e.pointerType !== 'mouse') return;
+      if (e.pointerType !== 'mouse' || DISPLAY) return;
       const build = ui.mode === 'build', h = build ? null : hitToken(w), hid = h ? h.id : null;
       const hw = ui.mode === 'erase' ? hitWall(w) : null, hwid = hw ? hw.id : null;
       const hq = build && ui.build.tool === 'select' ? hitProp(w) : null, hqid = hq ? hq.id : null;
@@ -978,6 +1117,11 @@
     } else if (g.type === 'wall') {
       const c = corner(w);
       if (c.x !== g.x2 || c.y !== g.y2) { g.x2 = c.x; g.y2 = c.y; requestRender(); }
+    } else if (g.type === 'measure') {
+      if (!g.moved && Math.hypot(p.x - g.sx, p.y - g.sy) < 5) return;
+      g.moved = true;
+      const end = ui.shape === 'ruler' ? measureStart(w) : w;
+      setMeasure({ shape: ui.shape, x1: g.ox, y1: g.oy, x2: end.x, y2: end.y });
     } else if (g.type === 'paint') {
       paintCells(g, w);
     } else if (g.type === 'pdrag') {
@@ -1024,6 +1168,7 @@
     gesture = null;
     const cancelled = e.type === 'pointercancel';
     if (endDesign(g, cancelled)) { /* a build gesture, already finished */ }
+    else if (g.type === 'measure') { if (!g.moved && !cancelled) setMeasure(null); }
     else if (g.type === 'drag' && g.moved && !cancelled) {
       const t = tok(g.tok);
       if (t) {
@@ -1062,9 +1207,11 @@
       if (modalOpen()) return closeHelp();
       if (wrap.classList.contains('full')) return setFull(false);
       if ($('sidebar').classList.contains('open')) return openSide(false);
+      if (active && ui.measure && !DISPLAY) setMeasure(null);
       return;
     }
     if (!active || modalOpen() || e.altKey) return;
+    if (DISPLAY && !/^[-+=_fF]$/.test(e.key)) return;
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.ctrlKey || e.metaKey) {
@@ -1352,7 +1499,8 @@
     if (m !== 'build') ui.psel = null;
     for (const b of $('modeSeg').children) b.classList.toggle('on', b.dataset.mode === m);
     $('modeHint').textContent = m === 'build' ? buildHint() : HINTS[m];
-    setCursor(m === 'walls' || (m === 'build' && ui.build.tool !== 'select') ? 'crosshair' : 'default');
+    setCursor(m === 'walls' || m === 'measure' || (m === 'build' && ui.build.tool !== 'select') ? 'crosshair' : 'default');
+    $('measureBar').hidden = m !== 'measure';
     if (m === 'build') { ensurePalettes(); if (ui.tab !== 'build') setTab('build'); }
     else renderBuildState();
     requestRender();
@@ -1481,6 +1629,7 @@
     rpos.clear(); ui.sel = null; ui.hover = null; ui.hoverWall = null; gesture = null; fogKey = '';
     resetDesign();
     ver++; refreshBg(); fit(); renderAll();
+    queueDisplay();
     log('Scene imported from a ' + res.label + ' file: ' + S.tokens.length + ' tokens and ' + S.walls.length + ' walls');
     saveNow();
     ioMsg(['Imported a ' + res.label + ' scene: ' + S.cols + ' × ' + S.rows + ' board, ' + S.tokens.length + ' tokens, ' + S.walls.length + ' walls.'].concat(notes));
@@ -1528,11 +1677,11 @@
     setMode('move'); setTab(ui.tab); openSide(false); wrap.classList.remove('full'); $('btnExitFull').hidden = true;
     autoFit = true; resize(); refreshBg(); renderAll();
     if (entry) log(entry);
-    saveNow();
+    saveNow(); setMeasure(null); pushDisplay(true);
   }
   async function toLobby() {
     const done = saveNow();
-    active = false; S = null;
+    active = false; S = null; ui.measure = null; pushDisplay();
     $('table').hidden = true; $('lobby').hidden = false;
     await done; refreshLobby();
   }
@@ -1569,6 +1718,11 @@
   $('btnZoomOut').onclick = () => zoomAt(cw / 2, ch / 2, 0.8);
   $('btnFit').onclick = fit;
   $('btnFull').onclick = () => setFull(!wrap.classList.contains('full'));
+  $('btnDisplay').onclick = toggleDisplay;
+  $('shapeSeg').onclick = e => { const b = e.target.closest('button'); if (b) setShape(b.dataset.shape); };
+  $('btnMeasureClear').onclick = () => setMeasure(null);
+  setInterval(() => { if (disp && disp.closed) { disp = null; syncDisplayBtn(); } }, 1500);
+  window.addEventListener('pagehide', () => { if (displayOpen()) try { disp.postMessage({ bmf: 'idle' }, '*'); } catch (e) { /* display gone */ } });
   $('btnExitFull').onclick = () => setFull(false);
 
   $('btnRestart').onclick = async () => {
@@ -1694,10 +1848,10 @@
 
   renderLibrary();
   setTab('notes');
-  migrate().then(refreshLobby);
-  openHelp();
+  if (DISPLAY) { document.body.classList.add('display'); startDisplay(); }
+  else { migrate().then(refreshLobby); openHelp(); }
 
   /* Read-only hooks for checking the app from the console. */
   B.debug = { state: () => S, view: () => view, visible: () => (S ? computeVisible(tok(ui.sel) ? [tok(ui.sel)] : S.tokens) : null), importText: t => importScene(new File([t], 'scene.json')), addCustomText: t => { $('customBox').value = t; addCustom(); },
-    tables: () => B.db.list(), ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
+    tables: () => B.db.list(), measure: () => (ui.measure ? Object.assign({ info: measureInfo(ui.measure) }, ui.measure) : null), display: () => disp, ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
 })(window.BMF);

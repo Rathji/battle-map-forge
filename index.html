@@ -51,6 +51,17 @@
           <button data-mode="walls">Walls</button>
           <button data-mode="erase">Erase</button>
           <button data-mode="build">Build</button>
+          <button data-mode="measure">Measure</button>
+        </div>
+        <div id="measureBar" class="measure-bar" hidden>
+          <div class="seg" id="shapeSeg">
+            <button data-shape="ruler" class="on">Ruler</button>
+            <button data-shape="circle">Circle</button>
+            <button data-shape="cone">Cone</button>
+            <button data-shape="line">Line</button>
+            <button data-shape="cube">Cube</button>
+          </div>
+          <button id="btnMeasureClear" class="btn sm" disabled>Clear</button>
         </div>
         <div id="modeHint" class="hint"></div>
       </div>
@@ -60,6 +71,7 @@
         <div id="banner" class="banner" hidden></div>
         <div class="mapctl" id="mapCtl">
           <button id="btnPV" title="Player View" aria-label="Player View" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          <button id="btnDisplay" title="Player display in a second window" aria-label="Player display in a second window" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg></button>
           <button id="btnZoomSel" title="Zoom to selected token" aria-label="Zoom to selected token"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
           <button id="btnZoomIn" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           <button id="btnZoomOut" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
@@ -67,6 +79,7 @@
           <button id="btnFull" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg></button>
         </div>
         <button id="btnExitFull" class="btn exitfull" hidden>Exit full screen</button>
+        <div id="displayHint" class="display-hint" hidden></div>
         <div id="toasts" class="toasts" aria-live="polite"></div>
       </div>
 
@@ -262,6 +275,8 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Maps.</b> In the Map tab, pick one of five built-in maps or upload an image from this device. Scene files can be exported and imported there too.</li>
         <li><b>Build a map.</b> In the Build tab, pick a ground tile and drag to paint, or pick an object and click to place it. Use Select to move, resize, rotate or delete an object. Import your own tile and object images there.</li>
         <li><b>Fog of war.</b> Turn on "Enforce fog of war" in the Session tab, then press the eye button to preview Player View. Select one token to see only what that token sees.</li>
+        <li><b>Player display.</b> The screen button opens a second window for a TV or projector. It shows the map as players see it, without hit points, notes or the log. Both windows run on this device.</li>
+        <li><b>Measure.</b> Switch to Measure mode and drag. The ruler counts 5 feet per cell. Circle, Cone, Line and Cube mark the cells an area covers. Escape or a click clears it.</li>
         <li><b>Initiative.</b> In the Initiative tab, add tokens, edit their rolls and press Next to advance the turn.</li>
         <li><b>Getting around.</b> Drag empty space to pan. Use the mouse wheel, the + and − keys or a two-finger pinch to zoom. Press F to fit the map.</li>
         <li><b>Saving.</b> Every table saves on this device as you play. The start screen lists the saved tables, and Continue opens the latest one. Name a table in the Session tab.</li>
