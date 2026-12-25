@@ -6,6 +6,10 @@
 <meta name="theme-color" content="#0d0a14">
 <title>Battle-Map-Forge</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4l22 8v18c0 14-9 24-22 30C19 54 10 44 10 30V12z' fill='%231a1326' stroke='%23d4af37' stroke-width='4'/%3E%3Ccircle cx='32' cy='30' r='7' fill='%23d4af37'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -29,6 +33,7 @@
         <div class="lib-title">Saved tables</div>
         <div id="tableRows"></div>
       </div>
+      <button id="btnInstall" class="btn ghost" hidden>Install as an app</button>
       <button id="btnHow" class="btn ghost">How it works</button>
     </div>
     <p class="fine">Everything stays on this device. Nothing is sent anywhere.</p>
@@ -232,8 +237,9 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <label class="switch small"><input id="optSeveral" type="checkbox"><span class="track"></span><span>Keep placing the picked object</span></label>
         <label class="switch small"><input id="optSnap" type="checkbox" checked><span class="track"></span><span>Snap to half cells</span></label>
         <label class="switch small"><input id="optKeep" type="checkbox" checked><span class="track"></span><span>Keep proportions when resizing</span></label>
-        <h3>Selected object</h3>
+        <h3>Selected objects</h3>
         <div id="propName" class="sub">No object selected. Use Select, then click an object on the map.</div>
+        <label class="switch small"><input id="optBox" type="checkbox"><span class="track"></span><span>Drag a box to select several objects</span></label>
         <label class="switch small"><input id="optBlock" type="checkbox" disabled><span class="track"></span><span>Blocks sight under fog of war</span></label>
         <div class="tool-row" id="propActions">
           <button data-act="rotl" class="btn sm">Rotate left</button>
@@ -242,8 +248,14 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
           <button data-act="front" class="btn sm">To front</button>
           <button data-act="back" class="btn sm">To back</button>
           <button data-act="dup" class="btn sm">Duplicate</button>
+          <button data-act="copy" class="btn sm">Copy</button>
           <button data-act="del" class="btn danger sm">Delete</button>
         </div>
+        <div class="tool-row">
+          <button id="btnPaste" class="btn sm" disabled>Paste</button>
+          <button id="btnSaveGroup" class="btn sm" disabled>Save as a group</button>
+        </div>
+        <p class="sub">Shift+click adds an object to the selection. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate. A saved group stays on this device for every table.</p>
         <h3>Your own tiles and objects</h3>
         <p class="sub">Images are read from this device and saved with the table. A tile image is cropped square. An object image keeps its shape and transparency.</p>
         <div class="tool-row">
@@ -285,12 +297,13 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Walls and doors.</b> Switch to Walls mode, pick Wall or Door, and drag from one grid corner to another. In Move mode, click a door to open or close it. An open door lets sight through. Erase mode removes a wall or a door with one click.</li>
         <li><b>Undo.</b> The arrow buttons, Ctrl+Z and Ctrl+Y step back and forward through token, wall, tile and object changes.</li>
         <li><b>Maps.</b> In the Map tab, pick one of five built-in maps or upload an image from this device. Scene files can be exported and imported there too.</li>
-        <li><b>Build a map.</b> In the Build tab, pick a ground tile and drag to paint, or pick an object and click to place it. Use Select to move, resize, rotate or delete an object. Import your own tile and object images there.</li>
+        <li><b>Build a map.</b> In the Build tab, pick a ground tile and drag to paint, or pick an object and click to place it. Use Select to move, resize, rotate or delete an object. Shift+click or a selection box picks several, which then move, copy and paste together. Save a selection as a group to reuse it on any table. Import your own tile and object images there.</li>
         <li><b>Fog of war.</b> Turn on "Enforce fog of war" in the Session tab, then press the eye button to preview Player View. Select one token to see only what that token sees.</li>
         <li><b>Player display.</b> The screen button opens a second window for a TV or projector. It shows the map as players see it, without hit points, notes or the log. Both windows run on this device.</li>
         <li><b>Measure.</b> Switch to Measure mode and drag. The ruler counts 5 feet per cell. Circle, Cone, Line and Cube mark the cells an area covers. Escape or a click clears it.</li>
         <li><b>Initiative.</b> In the Initiative tab, add tokens, edit their rolls and press Next to advance the turn.</li>
         <li><b>Getting around.</b> Drag empty space to pan. Use the mouse wheel, the + and − keys or a two-finger pinch to zoom. Press F to fit the map.</li>
+        <li><b>Install.</b> Opened from a web address, the app keeps its own files on this device and then opens without a connection. Chrome, Edge and Android offer "Install as an app" on the start screen. On an iPhone or iPad, use Share, then Add to Home Screen.</li>
         <li><b>Saving.</b> Every table saves on this device as you play. The start screen lists the saved tables, and Continue opens the latest one. Name a table in the Session tab.</li>
       </ul>
     </div>
@@ -299,6 +312,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
   <div id="confirmDlg" class="modal small" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
     <h2 id="confirmTitle">Are you sure?</h2>
     <p id="confirmText"></p>
+    <input id="confirmInput" type="text" maxlength="40" autocomplete="off" hidden>
     <div class="modal-actions">
       <button id="btnConfirmNo" class="btn">Cancel</button>
       <button id="btnConfirmYes" class="btn danger">Confirm</button>

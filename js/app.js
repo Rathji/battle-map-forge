@@ -3,6 +3,7 @@
   'use strict';
   const U = B.util;
   const $ = id => document.getElementById(id);
+  const GROUP_KEY = 'bmf.groups', MAX_GROUPS = 40, MAX_GROUP_ITEMS = 200;
   const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
   const MAX_WALLS = B.io.MAX_WALLS;
   const DISPLAY = /[?&]display=1(&|$)/.test(location.search); // this window is the player display
@@ -25,8 +26,10 @@
   let active = false;      // true while the table screen is showing
   let ver = 0;             // bumped on every table change; caches key off it
   let playerName = (store.get(NAME_KEY) || '').trim() || 'Dungeon Master';
-  const ui = { mode: 'move', sel: null, hover: null, hoverWall: null, pv: false, tab: 'notes', psel: null, phover: null, measure: null, shape: 'ruler', wallKind: 'wall',
-    build: { tool: 'select', key: null, several: false, snap: true, keep: true, size: 1 } };
+  const ui = { mode: 'move', sel: null, hover: null, hoverWall: null, pv: false, tab: 'notes', psels: [], phover: null,
+    get psel() { return this.psels.length ? this.psels[this.psels.length - 1] : null; },
+    set psel(id) { this.psels = id ? [id] : []; }, measure: null, shape: 'ruler', wallKind: 'wall',
+    build: { tool: 'select', key: null, several: false, snap: true, keep: true, size: 1, box: false } };
   const K = B.kit;
   const view = { x: 0, y: 0, z: 32 };
   let cw = 1, ch = 1, dpr = 1, autoFit = true; // autoFit: refit on resize until the user pans or zooms
@@ -236,14 +239,19 @@
     setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, err ? 4200 : 2400);
   }
   let confirmDone = null;
-  function ask(text, yesLabel) {
+  /* Asks a yes or no question. With input set, asks for one line of text and resolves to it, or to false. */
+  function ask(text, yesLabel, input) {
     return new Promise(res => {
       if (confirmDone) confirmDone(false);
+      const naming = typeof input === 'string', box = $('confirmInput');
+      $('confirmTitle').textContent = naming ? 'Name it' : 'Are you sure?';
       $('confirmText').textContent = text;
       $('btnConfirmYes').textContent = yesLabel || 'Confirm';
+      $('btnConfirmYes').className = naming ? 'btn gold' : 'btn danger';
+      box.hidden = !naming; box.value = naming ? input : '';
       $('helpDlg').hidden = true; $('confirmDlg').hidden = false; $('modalBack').hidden = false;
-      confirmDone = ok => { confirmDone = null; $('confirmDlg').hidden = true; $('modalBack').hidden = true; res(ok); };
-      $('btnConfirmNo').focus();
+      confirmDone = ok => { confirmDone = null; $('confirmDlg').hidden = true; $('modalBack').hidden = true; res(ok && naming ? box.value.trim() : ok); };
+      if (naming) { box.focus(); box.select(); } else $('btnConfirmNo').focus();
     });
   }
   function openHelp() {
@@ -459,7 +467,7 @@
     return null;
   }
   function hitPropHandle(w, touch) {
-    const p = prop(ui.psel);
+    const p = ui.psels.length === 1 ? prop(ui.psel) : null;
     if (!p) return null;
     const l = toLocal(p, w), r = Math.max(0.12, (touch ? 18 : 10) / view.z);
     return Math.abs(l.x - p.w / 2) <= r && Math.abs(l.y - p.h / 2) <= r ? p : null;
@@ -483,7 +491,7 @@
     to.push(designSnap());
     const o = JSON.parse(from.pop());
     S.tiles = o.tiles; S.props = o.props; S.tokens = o.tokens; S.walls = o.walls; S.initCurrent = o.initCurrent;
-    if (!prop(ui.psel)) ui.psel = null;
+    pruneSel();
     if (!tok(ui.sel)) ui.sel = null;
     ui.phover = null; ui.hover = null; ui.hoverWall = null;
     for (const id of [...rpos.keys()]) if (!tok(id)) rpos.delete(id);
@@ -527,20 +535,131 @@
     if (!ui.build.several) setTool('select');
     designChanged(); log('You placed ' + d.name + ' on the map');
   }
+  const pruneSel = () => { ui.psels = ui.psels.filter(id => prop(id)); };
+  /* The selected objects in drawing order, bottom first. */
+  const selProps = () => S.props.filter(p => ui.psels.indexOf(p.id) >= 0);
+  const turn = (r, d) => ((r + d) % 360 + 360) % 360;
+  /* The average of the objects' centres. It stays put when they turn around it, so eight turns end where they began. */
+  function middle(list) {
+    let x = 0, y = 0;
+    for (const p of list) { x += p.x; y += p.y; }
+    return { x: x / list.length, y: y / list.length };
+  }
+  /* Acts on every selected object. Several objects turn and flip around their shared middle. */
   function propAct(act) {
-    const p = prop(ui.psel);
-    if (!p || !canEdit()) return;
+    const list = selProps(), many = list.length > 1;
+    if (!list.length || (act !== 'copy' && !canEdit())) return;
+    if (act === 'copy' || act === 'cut') { clip = pack(list); pasteAt = null; toast(plural(list.length, 'object') + (act === 'cut' ? ' cut' : ' copied')); if (act === 'copy') return renderBuildState(); }
+    if ((act === 'dup') && S.props.length + list.length > K.MAX_PROPS) { toast('The map holds up to ' + K.MAX_PROPS + ' objects.', true); return; }
     pushUndo();
-    if (act === 'rotl' || act === 'rotr') p.r = ((p.r + (act === 'rotr' ? 45 : -45)) % 360 + 360) % 360;
-    else if (act === 'flip') p.fx = !p.fx;
-    else if (act === 'block') p.b = !p.b;
-    else if (act === 'front' || act === 'back') { S.props = S.props.filter(x => x !== p); if (act === 'front') S.props.push(p); else S.props.unshift(p); }
+    const c = middle(list);
+    if (act === 'rotl' || act === 'rotr') {
+      const d = act === 'rotr' ? 45 : -45, a = d * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
+      for (const p of list) {
+        p.r = turn(p.r, d);
+        if (many) { const dx = p.x - c.x, dy = p.y - c.y; p.x = U.clamp(c.x + dx * cs - dy * sn, 0, S.cols); p.y = U.clamp(c.y + dx * sn + dy * cs, 0, S.rows); }
+      }
+    } else if (act === 'flip') { for (const p of list) { p.fx = !p.fx; if (many) { p.x = 2 * c.x - p.x; p.r = turn(-p.r, 0); } } }
+    else if (act === 'block') { const v = !list[list.length - 1].b; for (const p of list) p.b = v; }
+    else if (act === 'front' || act === 'back') { const rest = S.props.filter(x => list.indexOf(x) < 0); S.props = act === 'front' ? rest.concat(list) : list.concat(rest); }
     else if (act === 'dup') {
-      if (S.props.length >= K.MAX_PROPS) { undo.pop(); toast('The map already holds ' + K.MAX_PROPS + ' objects.', true); return; }
-      const c = Object.assign({}, p, { id: U.uid(), x: U.clamp(p.x + 0.5, 0, S.cols), y: U.clamp(p.y + 0.5, 0, S.rows) });
-      S.props.push(c); ui.psel = c.id;
-    } else if (act === 'del') { S.props = S.props.filter(x => x !== p); ui.psel = null; ui.phover = null; log('You removed ' + propName(p)); }
+      const copies = list.map(p => Object.assign({}, p, { id: U.uid(), x: U.clamp(p.x + 0.5, 0, S.cols), y: U.clamp(p.y + 0.5, 0, S.rows) }));
+      S.props.push(...copies); ui.psels = copies.map(p => p.id);
+    } else if (act === 'del' || act === 'cut') { S.props = S.props.filter(x => list.indexOf(x) < 0); ui.psels = []; ui.phover = null; log('You removed ' + (many ? plural(list.length, 'object') : propName(list[0]))); }
     designChanged();
+  }
+
+  /* ---------- Copy, paste and saved groups of objects ---------- */
+  let clip = null, pasteAt = null, pasteN = 0, lastW = null, groups = loadGroups();
+  /* Objects as offsets from their shared middle, so they can be placed anywhere. */
+  function pack(list) {
+    const c = middle(list);
+    return list.map(p => ({ k: p.k, dx: p.x - c.x, dy: p.y - c.y, w: p.w, h: p.h, r: p.r, fx: !!p.fx, b: !!p.b }));
+  }
+  function cleanItems(items) {
+    const out = [];
+    for (const i of Array.isArray(items) ? items : []) {
+      if (out.length >= MAX_GROUP_ITEMS) break;
+      if (!i || typeof i !== 'object' || typeof i.k !== 'string' || !(K.obj(i.k) || /^a:[\w-]{1,40}$/.test(i.k))) continue;
+      const dx = U.num(i.dx, NaN), dy = U.num(i.dy, NaN);
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) continue;
+      out.push({ k: i.k, dx: U.clamp(dx, -80, 80), dy: U.clamp(dy, -80, 80), w: U.clamp(U.num(i.w, 1), K.MIN_SIZE, K.MAX_SIZE), h: U.clamp(U.num(i.h, 1), K.MIN_SIZE, K.MAX_SIZE),
+        r: turn(Math.round(U.num(i.r, 0)), 0), fx: !!i.fx, b: !!i.b });
+    }
+    return out;
+  }
+  function loadGroups() {
+    try {
+      const a = JSON.parse(store.get(GROUP_KEY));
+      return (Array.isArray(a) ? a : []).slice(0, MAX_GROUPS).map(g => ({
+        id: typeof g.id === 'string' && /^[\w-]{1,40}$/.test(g.id) ? g.id : U.uid(), name: String(g.name || 'Group').slice(0, 40), items: cleanItems(g.items),
+        thumb: typeof g.thumb === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(g.thumb) && g.thumb.length < 80000 ? g.thumb : ''
+      })).filter(g => g.items.length);
+    } catch (e) { return []; }
+  }
+  function storeGroups() {
+    try { store.set(GROUP_KEY, JSON.stringify(groups)); return true; }
+    catch (e) { toast('This device is out of storage, so the group was not saved.', true); return false; }
+  }
+  function groupThumb(items) {
+    try {
+      const rad = i => Math.hypot(i.w, i.h) / 2, ext = Math.max(0.5, ...items.map(i => Math.max(Math.abs(i.dx), Math.abs(i.dy)) + rad(i))), px = 96, z = px / (ext * 2);
+      const cv = document.createElement('canvas'); cv.width = cv.height = px;
+      const c = cv.getContext('2d');
+      for (const i of items) {
+        const bm = bitmap(i.k);
+        if (!bm) continue;
+        c.save(); c.translate(px / 2 + i.dx * z, px / 2 + i.dy * z); c.rotate(i.r * Math.PI / 180); if (i.fx) c.scale(-1, 1);
+        c.drawImage(bm, -i.w * z / 2, -i.h * z / 2, i.w * z, i.h * z); c.restore();
+      }
+      return cv.toDataURL('image/png');
+    } catch (e) { return ''; }
+  }
+  /* Places packed objects around a point on the map and selects them. */
+  function stamp(items, w, what) {
+    if (!canEdit()) return false;
+    const usable = items.filter(i => K.obj(i.k) || asset(i.k)), skipped = items.length - usable.length;
+    if (!usable.length) { toast('Those objects use imported images that this table does not hold.', true); return false; }
+    if (S.props.length + usable.length > K.MAX_PROPS) { toast('The map holds up to ' + K.MAX_PROPS + ' objects. Remove some to place these.', true); return false; }
+    pushUndo();
+    const first = Object.assign({ x: w.x + usable[0].dx, y: w.y + usable[0].dy }, usable[0]);
+    snapCentre(first);
+    const ox = first.x - usable[0].dx, oy = first.y - usable[0].dy;
+    const made = usable.map(i => ({ id: U.uid(), k: i.k, x: U.clamp(ox + i.dx, 0, S.cols), y: U.clamp(oy + i.dy, 0, S.rows), w: i.w, h: i.h, r: i.r, fx: i.fx, b: i.b }));
+    S.props.push(...made); ui.psels = made.map(p => p.id);
+    designChanged(); log('You placed ' + what);
+    if (skipped) toast(plural(skipped, 'object') + ' left out. Their imported images are not in this table.', true);
+    return true;
+  }
+  function paste() {
+    if (!clip || !clip.length) return toast('Copy an object first.', true);
+    const inside = lastW && lastW.x >= 0 && lastW.y >= 0 && lastW.x <= S.cols && lastW.y <= S.rows;
+    const at = inside ? { x: lastW.x, y: lastW.y } : { x: U.clamp((cw / 2 - view.x) / view.z, 0, S.cols), y: U.clamp((ch / 2 - view.y) / view.z, 0, S.rows) };
+    if (pasteAt && Math.abs(pasteAt.x - at.x) < 1e-6 && Math.abs(pasteAt.y - at.y) < 1e-6) pasteN++; else { pasteAt = at; pasteN = 0; }
+    if (ui.mode !== 'build') setMode('build');
+    setTool('select');
+    stamp(clip, { x: at.x + pasteN * 0.5, y: at.y + pasteN * 0.5 }, plural(clip.length, 'pasted object'));
+  }
+  async function saveGroup() {
+    const list = selProps();
+    if (!list.length) return toast('Select the objects to save first.', true);
+    if (groups.length >= MAX_GROUPS) return toast('This device holds up to ' + MAX_GROUPS + ' saved groups. Remove one first.', true);
+    if (list.length > MAX_GROUP_ITEMS) return toast('A group holds up to ' + MAX_GROUP_ITEMS + ' objects.', true);
+    const items = pack(list);
+    const name = await ask('Save ' + plural(list.length, 'object') + ' as a group. The group is kept on this device for every table.', 'Save group', propName(list[0]) + (list.length > 1 ? ' set' : ''));
+    if (name === false) return;
+    const g = { id: U.uid(), name: (name || 'Group').slice(0, 40), items, thumb: groupThumb(items) };
+    groups.push(g);
+    if (!storeGroups()) { groups.pop(); return; }
+    palReady = false; ensurePalettes(); toast('Group saved. Pick it under Saved groups to place it.');
+    if (items.some(i => i.k.indexOf('a:') === 0)) toast('Imported images in the group appear only in tables that hold those images.', true);
+  }
+  async function removeGroup(id) {
+    const g = groups.find(x => x.id === id);
+    if (!g || !(await ask('Remove the saved group "' + g.name + '" from this device? Objects already placed stay.', 'Remove group'))) return;
+    groups = groups.filter(x => x !== g); storeGroups();
+    if (ui.build.tool === 'group' && ui.build.key === id) { ui.build.tool = 'select'; ui.build.key = null; }
+    palReady = false; ensurePalettes();
   }
   /* Finishes a paint, object-move or object-resize gesture. Returns false for any other gesture. */
   function endDesign(g, cancelled) {
@@ -548,10 +667,22 @@
       if (g.dirty) { changed(); renderBuildState(); log(ui.build.tool === 'erase' ? 'You erased ground tiles' : 'You painted ground tiles'); }
       return true;
     }
+    if (g.type === 'pbox') {
+      if (!cancelled) {
+        const x0 = Math.min(g.x1, g.x2), x1 = Math.max(g.x1, g.x2), y0 = Math.min(g.y1, g.y2), y1 = Math.max(g.y1, g.y2);
+        const hit = S.props.filter(p => p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1).map(p => p.id);
+        ui.psels = g.add ? ui.psels.filter(id => hit.indexOf(id) < 0).concat(hit) : hit;
+        renderBuildState();
+      }
+      return true;
+    }
     if (g.type !== 'pdrag' && g.type !== 'presize') return false;
-    const q = prop(g.prop);
-    if (q && g.done) {
-      if (cancelled) { Object.assign(q, g.o); undo.pop(); } else changed();
+    if (g.done) {
+      if (cancelled) {
+        if (g.type === 'pdrag') { for (const id of Object.keys(g.os)) { const q = prop(id); if (q) Object.assign(q, g.os[id]); } }
+        else { const q = prop(g.prop); if (q) Object.assign(q, g.o); }
+        undo.pop();
+      } else changed();
       renderBuildState();
     }
     return true;
@@ -599,7 +730,7 @@
     for (const c of Object.keys(S.tiles)) if (S.tiles[c] === k) delete S.tiles[c];
     S.assets = S.assets.filter(x => x !== a);
     undo = []; redo = []; bmpCache.delete(k);
-    if (!prop(ui.psel)) ui.psel = null;
+    pruneSel();
     if (ui.build.key === k) { ui.build.tool = 'select'; ui.build.key = null; }
     palReady = false; ensurePalettes(); designChanged();
   }
@@ -607,12 +738,12 @@
   function ensurePalettes() {
     if (!palReady && S) {
       palReady = true;
-      const item = (cls, tool, k, name, src, rm) => '<button class="pal-item ' + cls + '" data-tool="' + tool + '" data-key="' + U.esc(k) + '" title="' + U.esc(name) + '"><img alt="" src="' + U.esc(src) + '"><span>' + U.esc(name) + '</span>' +
-        (rm ? '<b class="rm" data-rm="' + U.esc(rm) + '" title="Remove this image from the table">✕</b>' : '') + '</button>';
+      const item = (cls, tool, k, name, src, rm, group) => '<button class="pal-item ' + cls + '" data-tool="' + tool + '" data-key="' + U.esc(k) + '" title="' + U.esc(name) + '">' + (src ? '<img alt="" src="' + U.esc(src) + '">' : '<i class="noimg"></i>') + '<span>' + U.esc(name) + '</span>' +
+        (rm ? '<b class="rm" data-rm' + (group ? 'g' : '') + '="' + U.esc(rm) + '" title="' + (group ? 'Remove this saved group' : 'Remove this image from the table') + '">✕</b>' : '') + '</button>';
       $('tilePalette').innerHTML = K.tiles.map(t => item('tile', 'tile', t.key, t.name, K.tileThumb(t.key))).join('') +
         S.assets.filter(a => a.kind === 'tile').map(a => item('tile', 'tile', 'a:' + a.id, a.name, a.src, a.id)).join('');
       const own = S.assets.filter(a => a.kind === 'object');
-      $('objPalette').innerHTML = K.groups.map(g => '<div class="lib-title">' + U.esc(g.title) + '</div><div class="pal">' + g.items.map(o => item('obj', 'object', o.key, o.name, K.objSrc(o.key))).join('') + '</div>').join('') +
+      $('objPalette').innerHTML = (groups.length ? '<div class="lib-title">Saved groups</div><div class="pal">' + groups.map(g => item('obj', 'group', g.id, g.name, g.thumb, g.id, true)).join('') + '</div>' : '') + K.groups.map(g => '<div class="lib-title">' + U.esc(g.title) + '</div><div class="pal">' + g.items.map(o => item('obj', 'object', o.key, o.name, K.objSrc(o.key))).join('') + '</div>').join('') +
         (own.length ? '<div class="lib-title">Imported</div><div class="pal">' + own.map(a => item('obj', 'object', 'a:' + a.id, a.name, a.src, a.id)).join('') + '</div>' : '');
     }
     renderBuildState();
@@ -622,17 +753,20 @@
     if (b.tool === 'tile') return 'Drag across the map to paint ' + (d ? d.name : 'the tile') + '. Right-drag or use two fingers to pan.';
     if (b.tool === 'erase') return 'Drag across the map to erase painted tiles. Right-drag or use two fingers to pan.';
     if (b.tool === 'object') return 'Click the map to place ' + (d ? d.name : 'the object') + '.';
-    return 'Click an object to select it. Drag it to move it, drag its corner handle to resize it. R rotates, Delete removes.';
+    if (b.tool === 'group') { const g = groups.find(x => x.id === b.key); return 'Click the map to place the group ' + (g ? g.name : '') + '.'; }
+    return 'Click an object to select it. Shift+click adds more, Shift+drag draws a selection box. Drag to move, R rotates, Delete removes.';
   }
   function renderBuildState() {
     if (!S) return;
-    const b = ui.build, p = prop(ui.psel);
+    const b = ui.build, n = ui.psels.length, p = prop(ui.psel);
     $('btnToolSelect').classList.toggle('on', b.tool === 'select');
     $('btnToolErase').classList.toggle('on', b.tool === 'erase');
     $('btnUndo').disabled = $('btnUndoTop').disabled = !undo.length; $('btnRedo').disabled = $('btnRedoTop').disabled = !redo.length;
     $('optBlock').checked = !!(p && p.b); $('optBlock').disabled = !p;
     $('buildNow').textContent = ui.mode === 'build' ? buildHint() : 'Pick a tile or an object to start building.';
-    $('propName').textContent = p ? propName(p) + (p.b ? ' (blocks sight), ' : ', ') + (Math.round(p.w * 100) / 100) + ' × ' + (Math.round(p.h * 100) / 100) + ' cells, turned ' + p.r + '°' : 'No object selected. Use Select, then click an object on the map.';
+    $('btnPaste').disabled = !clip; $('btnSaveGroup').disabled = !p;
+    if (n > 1) $('propName').textContent = n + ' objects selected. They move, turn, flip and copy together.';
+    else $('propName').textContent = p ? propName(p) + (p.b ? ' (blocks sight), ' : ', ') + (Math.round(p.w * 100) / 100) + ' × ' + (Math.round(p.h * 100) / 100) + ' cells, turned ' + p.r + '°' : 'No object selected. Use Select, then click an object on the map.';
     for (const btn of $('propActions').children) btn.disabled = !p;
     document.querySelectorAll('.pal-item').forEach(el => el.classList.toggle('on', ui.mode === 'build' && el.dataset.tool === b.tool && el.dataset.key === b.key));
     if (ui.mode === 'build') $('modeHint').textContent = buildHint();
@@ -651,7 +785,7 @@
     setCursor(tool === 'select' ? 'default' : 'crosshair');
     if (phone.matches) openSide(false);
   }
-  function selectProp(id) { if (ui.psel !== id) { ui.psel = id; renderBuildState(); requestRender(); } }
+  function selectProp(id) { if (ui.psels.length !== (id ? 1 : 0) || ui.psel !== id) { ui.psel = id; renderBuildState(); requestRender(); } }
 
   const fogActive = () => S.fog && ui.pv;
   let fogKey = '', fogVis = null, fogMask = null;
@@ -903,20 +1037,24 @@
       }
     }
     if (ui.mode === 'build') {
-      const ps = prop(ui.psel), ph = prop(ui.phover);
-      for (const q of ph && ph !== ps ? [ph, ps] : [ps]) {
-        if (!q) continue;
+      const sel = selProps(), ph = prop(ui.phover), one = sel.length === 1;
+      for (const q of ph && sel.indexOf(ph) < 0 ? [ph].concat(sel) : sel) {
+        const ps = sel.indexOf(q) >= 0 ? q : null;
         c.save(); c.translate(q.x * z, q.y * z); c.rotate(q.r * Math.PI / 180);
         c.strokeStyle = q === ps ? '#f0d98a' : 'rgba(240,217,138,.55)'; c.lineWidth = 1.5;
         if (q === ps) c.setLineDash([6, 4]);
         c.strokeRect(-q.w * z / 2 - 2, -q.h * z / 2 - 2, q.w * z + 4, q.h * z + 4); c.setLineDash([]);
-        if (q === ps && !S.ended) {
+        if (q === ps && one && !S.ended) {
           const hs = Math.max(8, Math.min(12, z * 0.2));
           c.fillStyle = '#f0d98a'; c.strokeStyle = '#1b1305';
           rr(c, q.w * z / 2 - hs / 2, q.h * z / 2 - hs / 2, hs, hs, 2); c.fill(); c.stroke();
         }
         c.restore();
       }
+    }
+    if (g && g.type === 'pbox') {
+      c.fillStyle = 'rgba(240,217,138,.12)'; c.strokeStyle = '#f0d98a'; c.lineWidth = 1.5; c.setLineDash([5, 4]);
+      c.fillRect(g.x1 * z, g.y1 * z, (g.x2 - g.x1) * z, (g.y2 - g.y1) * z); c.strokeRect(g.x1 * z, g.y1 * z, (g.x2 - g.x1) * z, (g.y2 - g.y1) * z); c.setLineDash([]);
     }
     drawMeasure(c, z);
     if (ui.mode === 'erase' && ui.hoverWall) {
@@ -1074,16 +1212,30 @@
           gesture = { type: 'presize', id: e.pointerId, prop: hh.id, o: { x: hh.x, y: hh.y, w: hh.w, h: hh.h }, ax: an.x, ay: an.y, done: false };
           return;
         }
-        const hp = hitProp(w);
-        if (hp) {
-          selectProp(hp.id);
-          gesture = { type: 'pdrag', id: e.pointerId, prop: hp.id, ox: w.x - hp.x, oy: w.y - hp.y, sx: p.x, sy: p.y, o: { x: hp.x, y: hp.y }, done: false };
+        const hp = hitProp(w), more = e.shiftKey || e.ctrlKey || e.metaKey;
+        if (hp && more) { // add to, or take out of, the selection
+          const i = ui.psels.indexOf(hp.id);
+          if (i >= 0) ui.psels.splice(i, 1); else ui.psels.push(hp.id);
+          renderBuildState(); requestRender();
           return;
         }
+        if (hp) {
+          if (ui.psels.indexOf(hp.id) < 0) selectProp(hp.id);
+          const os = {};
+          for (const q of selProps()) os[q.id] = { x: q.x, y: q.y };
+          gesture = { type: 'pdrag', id: e.pointerId, prop: hp.id, ox: w.x - hp.x, oy: w.y - hp.y, sx: p.x, sy: p.y, os, done: false };
+          return;
+        }
+        if (more || b.box) { gesture = { type: 'pbox', id: e.pointerId, x1: w.x, y1: w.y, x2: w.x, y2: w.y, add: more }; return; }
         selectProp(null); return pan(e, p);
       }
       if (w.x < 0 || w.y < 0 || w.x > S.cols || w.y > S.rows || !canEdit()) return pan(e, p);
       if (b.tool === 'object') return placeObject(w);
+      if (b.tool === 'group') {
+        const gr = groups.find(x => x.id === b.key);
+        if (gr && stamp(gr.items, w, 'the group ' + gr.name) && !b.several) setTool('select');
+        return;
+      }
       gesture = { type: 'paint', id: e.pointerId, lx: null, ly: null, dirty: false };
       paintCells(gesture, w);
     } else if (ui.mode === 'walls') {
@@ -1104,6 +1256,7 @@
     if (!active) return;
     const p = sp(e), w = wp(p);
     if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, p);
+    if (e.pointerType === 'mouse') lastW = w;
     const g = gesture;
     if (g && g.type === 'pinch') {
       if (ptrs.size < 2) return;
@@ -1161,7 +1314,11 @@
         pushUndo(); g.done = true; setCursor('grabbing');
       }
       q.x = w.x - g.ox; q.y = w.y - g.oy; snapCentre(q);
+      const dx = q.x - g.os[q.id].x, dy = q.y - g.os[q.id].y; // the other selected objects follow the dragged one
+      for (const id of Object.keys(g.os)) { const o = id === q.id ? null : prop(id); if (o) { o.x = U.clamp(g.os[id].x + dx, 0, S.cols); o.y = U.clamp(g.os[id].y + dy, 0, S.rows); } }
       requestRender();
+    } else if (g.type === 'pbox') {
+      g.x2 = w.x; g.y2 = w.y; requestRender();
     } else if (g.type === 'presize') {
       const q = prop(g.prop);
       if (!q) { gesture = null; return; }
@@ -1227,6 +1384,7 @@
   canvas.addEventListener('pointerup', pointerEnd);
   canvas.addEventListener('pointercancel', pointerEnd);
   canvas.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'mouse') lastW = null;
     if (e.pointerType === 'mouse' && !gesture && (ui.hover || ui.hoverWall || ui.phover)) { ui.hover = null; ui.hoverWall = null; ui.phover = null; requestRender(); }
   });
   canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -1255,6 +1413,12 @@
       const k = e.key.toLowerCase();
       if (k === 'z') { e.preventDefault(); if (e.shiftKey) stepHistory(redo, undo); else stepHistory(undo, redo); }
       else if (k === 'y') { e.preventDefault(); stepHistory(redo, undo); }
+      else if (ui.mode === 'build' && 'cxvda'.indexOf(k) >= 0 && k.length === 1) {
+        e.preventDefault();
+        if (k === 'v') { if (canEdit()) paste(); }
+        else if (k === 'a') { setTool('select'); ui.psels = S.props.map(p => p.id); renderBuildState(); requestRender(); }
+        else propAct(k === 'c' ? 'copy' : k === 'x' ? 'cut' : 'dup');
+      }
       return;
     }
     if (ui.mode === 'build') {
@@ -1448,7 +1612,7 @@
     S.tokens = S.tokens.map(t => U.token(Object.assign({}, t, { x: t.x + dx, y: t.y + dy }), cols, rows));
     S.tiles = tiles; S.props = props; S.walls = walls; S.cols = cols; S.rows = rows;
     undo = []; redo = []; tileDirty = true; rpos.clear(); fogKey = '';
-    if (!prop(ui.psel)) ui.psel = null;
+    pruneSel();
     ui.phover = null; ui.hoverWall = null;
     fit(); changed(); renderBoard(); renderBuildState(); renderInit();
     log('Board resized to ' + cols + ' × ' + rows + ' cells'); toast('Board is now ' + cols + ' × ' + rows + ' cells');
@@ -1833,7 +1997,7 @@
   $('btnRedo').onclick = () => stepHistory(redo, undo);
   const palClick = e => {
     const rm = e.target.closest('.rm');
-    if (rm) return removeAsset(rm.dataset.rm);
+    if (rm) return rm.dataset.rmg ? removeGroup(rm.dataset.rmg) : removeAsset(rm.dataset.rm);
     const b = e.target.closest('.pal-item');
     if (b) pickTool(b.dataset.tool, b.dataset.key);
   };
@@ -1842,6 +2006,10 @@
   $('optSeveral').onchange = e => { ui.build.several = e.target.checked; };
   $('optSnap').onchange = e => { ui.build.snap = e.target.checked; };
   $('optKeep').onchange = e => { ui.build.keep = e.target.checked; };
+  $('optBox').onchange = e => { ui.build.box = e.target.checked; if (e.target.checked) pickTool('select'); };
+  $('btnPaste').onclick = () => { if (canEdit()) paste(); };
+  $('btnSaveGroup').onclick = saveGroup;
+  $('confirmInput').onkeydown = e => { if (e.key === 'Enter' && confirmDone) { e.preventDefault(); confirmDone(true); } };
   $('propActions').onclick = e => { const b = e.target.closest('button'); if (b && !b.disabled) propAct(b.dataset.act); };
   $('btnFill').onclick = async () => {
     if (!canEdit()) return;
@@ -1898,10 +2066,26 @@
 
   renderLibrary();
   setTab('notes');
+  /* Served from a web address, the app stores its own files so it opens offline and can be installed. A file opened from disk needs neither. */
+  let installEvt = null;
+  if (/^https?:$/.test(location.protocol)) {
+    const link = document.createElement('link'); // a browser refuses a manifest beside a file opened from disk, so it is linked only here
+    link.rel = 'manifest'; link.href = 'manifest.webmanifest'; document.head.appendChild(link);
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* the app still runs without it */ });
+  }
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('btnInstall').hidden = false; });
+  window.addEventListener('appinstalled', () => { installEvt = null; $('btnInstall').hidden = true; });
+  $('btnInstall').onclick = () => {
+    if (!installEvt) return;
+    const evt = installEvt;
+    installEvt = null; $('btnInstall').hidden = true;
+    evt.prompt();
+  };
+
   if (DISPLAY) { document.body.classList.add('display'); startDisplay(); }
   else { migrate().then(refreshLobby); openHelp(); }
 
   /* Read-only hooks for checking the app from the console. */
   B.debug = { state: () => S, view: () => view, visible: () => (S ? computeVisible(tok(ui.sel) ? [tok(ui.sel)] : S.tokens) : null), importText: t => importScene(new File([t], 'scene.json')), addCustomText: t => { $('customBox').value = t; addCustom(); },
-    tables: () => B.db.list(), measure: () => (ui.measure ? Object.assign({ info: measureInfo(ui.measure) }, ui.measure) : null), display: () => disp, ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
+    tables: () => B.db.list(), groups: () => groups, clip: () => clip, measure: () => (ui.measure ? Object.assign({ info: measureInfo(ui.measure) }, ui.measure) : null), display: () => disp, ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
 })(window.BMF);
