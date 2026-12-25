@@ -21,7 +21,7 @@ Then open `http://localhost:8765/index.html`.
 - Tokens from a built-in library or a pasted list, with initiative tracking.
 - Walls, doors that open and close, and fog of war with a Player View.
 - A second window for a TV or projector that shows what players see.
-- Map building with 13 ground tiles, 49 objects and imported images.
+- Map building with 13 ground tiles, 50 objects and imported images.
 - A ruler and circle, cone, line and cube templates at 5 feet per cell.
 - Saved tables on the device, with undo and redo.
 - Scene import and export: native JSON, Universal VTT, Foundry VTT and PNG.

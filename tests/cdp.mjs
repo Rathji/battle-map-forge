@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 export async function launch(port = 9333) {
+  // A browser already on this port would be reused, with its stored service worker and old app files.
+  const busy = await fetch('http://127.0.0.1:' + port + '/json').then(() => true, () => false);
+  if (busy) throw new Error('debug port ' + port + ' is already in use; close the leftover Chrome and run again');
   const dir = mkdtempSync(join(tmpdir(), 'bmf-chrome-'));
   const proc = spawn(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe', [
     '--headless=new', '--remote-debugging-port=' + port, '--user-data-dir=' + dir, '--no-first-run', '--window-size=1280,800', 'about:blank'
@@ -18,6 +21,7 @@ export async function launch(port = 9333) {
     } catch (e) { /* not up yet */ }
     await new Promise(r => setTimeout(r, 200));
   }
+  if (!target) { proc.kill(); throw new Error('Chrome did not start on port ' + port + ' within 10 seconds'); }
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise(r => (ws.onopen = r));
   let id = 0; const pending = new Map(); const errors = [];

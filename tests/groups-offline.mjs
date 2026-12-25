@@ -215,6 +215,9 @@ try {
   ok('phone: one finger draws the selection box', (await st('ui.psels.length')) === 1 && await st(`S.props.find(p=>p.id===ui.psels[0]).k==='well'`), await J('ui.psels'));
 } catch (e) { fail++; console.log('TEST CRASH ' + e.stack); }
 console.log('console errors: ' + (b.errors.length ? '\n' + b.errors.join('\n') : 'none'));
+// An uncaught app exception or console error fails the suite even when every assertion held.
+// Import checks load images from addresses that do not exist, so failed resource loads are expected.
+if (b.errors.some(e => !e.startsWith('LOG Failed to load resource'))) fail++;
 console.log(pass + ' passed, ' + fail + ' failed');
 b.close();
-process.exit(0);
+process.exit(fail ? 1 : 0);

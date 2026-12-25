@@ -13,8 +13,9 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/ja
 const ALL = ['core', 'build', 'tables-resize', 'measure-display', 'doors-undo', 'groups-offline'];
 
 const server = createServer(async (req, res) => {
-  const path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-  const file = normalize(join(root, path === '/' ? 'index.html' : path));
+  let file;
+  try { const path = decodeURIComponent(new URL(req.url, 'http://x').pathname); file = normalize(join(root, path === '/' ? 'index.html' : path)); }
+  catch (e) { res.writeHead(400); return res.end(); }
   if (file !== root && !file.startsWith(root + sep)) { res.writeHead(403); return res.end(); }
   try { const data = await readFile(file); res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' }); res.end(data); }
   catch (e) { res.writeHead(404); res.end('not found'); }
@@ -31,7 +32,7 @@ for (const name of picked.length ? picked : ALL) {
     p.on('close', () => done(text));
   });
   const m = /(\d+) passed, (\d+) failed/.exec(out);
-  for (const line of out.split('\n')) if (/^(FAIL|TEST CRASH|EXC)/.test(line)) console.log('  ' + line);
+  for (const line of out.split('\n')) if (/^(FAIL|TEST CRASH|EXC|LOG|error|warning) /.test(line) && !line.startsWith('LOG Failed to load resource')) console.log('  ' + line.slice(0, 300));
   if (m) { passed += +m[1]; failed += +m[2]; console.log(name + ': ' + m[0]); } else { failed++; console.log(name + ': no result\n' + out.slice(-600)); }
 }
 console.log('total: ' + passed + ' passed, ' + failed + ' failed. Screenshots: ' + shots);
