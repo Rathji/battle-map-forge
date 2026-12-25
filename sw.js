@@ -13,6 +13,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin || url.href.indexOf(self.registration.scope) !== 0) return;
+  if (url.href.indexOf(self.registration.scope + 'api/') === 0) return; // saved tables and the display feed always come from the server
   const key = url.origin + url.pathname; // the player display adds ?display=1 to the same page
   e.respondWith(caches.open(CACHE).then(async cache => {
     const stored = await cache.match(key);

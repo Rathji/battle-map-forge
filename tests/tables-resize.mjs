@@ -75,7 +75,25 @@ try {
   await b.goto(URL0); await b.sleep(300);
   await clickEl('#btnGotIt'); await clickEl('#btnContinue'); await b.sleep(700);
   ok('edit made right before reload is kept', await st(`S.tokens.some(t=>t.name==='Late Arrival')`) && (await st('S.name')) === name0, await J('S.tokens.map(t=>t.name)'));
-  ok('leave-time copy cleared after it is stored', await b.ev(`localStorage.getItem('bmf.pending')===null`));
+  ok('leave-time copy cleared after it is stored', await b.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
+  // a copy left by an earlier visit never replaces a table saved after it, and is not lost either
+  const kept = JSON.parse(await J('S')), count0 = (await b.ev('BMF.debug.tables()')).length;
+  await b.ev(`(()=>{const s=${JSON.stringify(Object.assign({}, kept, { name: 'Older copy' }))};localStorage.setItem('bmf.left.'+s.id+'.old',JSON.stringify(s));localStorage.setItem('bmf.leftrev.'+s.id+'.old',JSON.stringify({at:1}));})()`);
+  await b.goto(URL0); await b.sleep(500);
+  const after = await b.ev('BMF.debug.tables()');
+  ok('older copy becomes its own table in the browser store', after.length === count0 + 1 && after.some(x => x.name === 'Older copy (recovered)') && after.find(x => x.id === kept.id).name === name0, JSON.stringify(after.map(x => x.name)));
+  await b.ev(`(async()=>{const l=await BMF.debug.tables();const r=l.find(x=>x.name==='Older copy (recovered)');await BMF.dbLocal.remove(r.id);})()`);
+  await b.goto(URL0); await b.sleep(400);
+  // two waiting copies of one table: neither is lost
+  await b.ev(`(()=>{const s=${JSON.stringify(kept)},at=JSON.stringify({at:Date.now()+60000});for(const n of ['One','Two']){localStorage.setItem('bmf.left.'+s.id+'.'+n,JSON.stringify(Object.assign({},s,{name:'Copy '+n})));localStorage.setItem('bmf.leftrev.'+s.id+'.'+n,at);}})()`);
+  await b.goto(URL0); await b.sleep(500);
+  const two = (await b.ev('BMF.debug.tables()')).map(x => x.name).filter(n => /^Copy /.test(n)).sort();
+  ok('two waiting copies both survive', two.length === 2 && /^Copy (One|Two)$/.test(two[0]) !== /^Copy (One|Two)$/.test(two[1]) && two.some(n => / \(recovered\)$/.test(n)), JSON.stringify(two));
+  await b.ev(`(async()=>{for(const t of await BMF.debug.tables())if(/^Copy /.test(t.name)&&/recovered/.test(t.name))await BMF.dbLocal.remove(t.id);})()`);
+  await b.ev(`(async()=>{const s=${JSON.stringify(kept)};await BMF.dbLocal.save({id:s.id,name:s.name,updated:Date.now(),tokens:s.tokens.length,cols:s.cols,rows:s.rows},s);})()`);
+  await b.goto(URL0); await b.sleep(400);
+  ok('recovery leaves nothing behind', (await b.ev('BMF.debug.tables()')).length === count0 && await b.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
+  await clickEl('#btnGotIt'); await clickEl('#btnContinue'); await b.sleep(700);
 
   // ---------- board resize ----------
   await clickEl('#btnLobby'); await b.sleep(400); await clickEl('#btnNew'); await b.sleep(700);

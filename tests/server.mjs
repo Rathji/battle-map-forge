@@ -1,0 +1,232 @@
+// Server mode: the API on its own, then two browsers standing in for two devices and a display on a third.
+import { launch } from './cdp.mjs';
+import { createRequire } from 'node:module';
+import { mkdtempSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import http from 'node:http';
+
+const { create, options } = createRequire(import.meta.url)('../server/server.js');
+let pass = 0, fail = 0;
+const ok = (name, cond, extra) => { if (cond) pass++; else { fail++; console.log('FAIL ' + name + (extra === undefined ? '' : ' -> ' + JSON.stringify(extra))); } };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const browsers = [], servers = [];
+
+async function serve(extra) {
+  const data = mkdtempSync(join(tmpdir(), 'bmf-data-'));
+  const s = await create(options(['--port', '0', '--data', data], Object.assign({}, extra)));
+  const port = await s.listen();
+  servers.push(s.server);
+  return { url: 'http://127.0.0.1:' + port + '/', data, port, key: s.displayKey };
+}
+const call = async (base, path, opt = {}) => {
+  const headers = Object.assign({}, opt.headers);
+  if (opt.token) headers.authorization = 'Bearer ' + opt.token;
+  if (opt.body !== undefined) headers['content-type'] = opt.type || 'application/json';
+  const res = await fetch(base + path, { method: opt.method || 'GET', headers, body: opt.body === undefined ? undefined : typeof opt.body === 'string' ? opt.body : JSON.stringify(opt.body) });
+  return { status: res.status, body: await res.json().catch(() => null), type: res.headers.get('content-type') };
+};
+/* A raw request, for a Host header that fetch refuses to set. */
+const rawGet = (port, path, host) => new Promise((res, rej) => {
+  http.get({ host: '127.0.0.1', port, path, headers: { host } }, r => { r.resume(); res(r.statusCode); }).on('error', rej);
+});
+
+try {
+  /* ---------- No password: this computer only ---------- */
+  const open = await serve({});
+  let r = await call(open.url, 'api/info');
+  ok('info answers without a password', r.status === 200 && r.body.app === 'bmf' && r.body.password === false && r.body.authed === true && r.body.local === true, r.body);
+  ok('a foreign host name is refused', (await rawGet(open.port, '/api/info', 'evil.example')) === 403);
+  ok('localhost by name is accepted', (await rawGet(open.port, '/api/info', 'localhost:' + open.port)) === 200);
+  const page = await (await fetch(open.url)).text();
+  ok('served page carries the server tag', page.includes('<meta name="bmf-server" content="1">'));
+  for (const p of ['server/server.js', 'data/secret', '.git/config', 'tests/run.mjs', 'README.md', 'js/../server/server.js', 'js/..%2Fserver%2Fserver.js', '%2e%2e/x', 'js/.hidden', '%'])
+    ok('not served: ' + p, [400, 404].includes((await call(open.url, p)).status));
+  ok('app script is served', (await call(open.url, 'js/app.js')).status === 200);
+
+  const T = { id: 'tab1', name: 'First', tokens: [], walls: [] };
+  r = await call(open.url, 'api/tables/tab1', { method: 'PUT', body: { meta: { id: 'tab1', name: 'First', tokens: 3, cols: 30, rows: 20, updated: 5 }, data: T } });
+  ok('first save gets revision 1', r.status === 200 && r.body.rev === 1, r);
+  r = await call(open.url, 'api/tables');
+  ok('list holds the table', r.body.length === 1 && r.body[0].name === 'First' && r.body[0].tokens === 3 && r.body[0].cols === 30 && r.body[0].rev === 1, r.body);
+  r = await call(open.url, 'api/tables/tab1');
+  ok('load returns the data', r.status === 200 && r.body.data.name === 'First' && r.body.meta.rev === 1);
+  r = await call(open.url, 'api/tables/tab1', { method: 'PUT', body: { meta: { name: 'Second' }, data: T, base: 1 } });
+  ok('save from the current revision is accepted', r.status === 200 && r.body.rev === 2, r);
+  r = await call(open.url, 'api/tables/tab1', { method: 'PUT', body: { meta: { name: 'Old' }, data: T, base: 1 } });
+  ok('save from an older revision is refused', r.status === 409 && r.body.rev === 2, r);
+  r = await call(open.url, 'api/tables/tab1', { method: 'PUT', body: { meta: { name: 'Blind' }, data: T } });
+  ok('save with no revision over an existing table is refused', r.status === 409);
+  r = await call(open.url, 'api/tables/tab1', { method: 'PUT', body: { meta: { name: 'Forced' }, data: T, base: 1, force: true } });
+  ok('a forced save replaces it', r.status === 200 && r.body.rev === 3 && (await call(open.url, 'api/tables')).body[0].name === 'Forced');
+  ok('mismatched id is refused', (await call(open.url, 'api/tables/other', { method: 'PUT', body: { meta: {}, data: T } })).status === 400);
+  ok('bad id is refused', (await call(open.url, 'api/tables/a.b', { method: 'PUT', body: { meta: {}, data: { id: 'a.b' } } })).status === 400);
+  ok('a form post is refused', (await call(open.url, 'api/tables/tab1', { method: 'PUT', body: 'x=1', type: 'text/plain' })).status === 415);
+  ok('broken JSON is refused', (await call(open.url, 'api/tables/tab1', { method: 'PUT', body: '{' })).status === 400);
+  ok('missing table is 404', (await call(open.url, 'api/tables/nope')).status === 404);
+  ok('table file is on disk', readdirSync(join(open.data, 'tables')).join() === 'tab1.json');
+  r = await call(open.url, 'api/tables/tab1', { method: 'PUT', body: { meta: { name: 'Again' }, data: T, create: true } });
+  ok('create is refused when the table exists', r.status === 409 && (await call(open.url, 'api/tables')).body[0].name === 'Forced');
+  ok('create stores a new table', (await call(open.url, 'api/tables/tab2', { method: 'PUT', body: { meta: { name: 'New' }, data: { id: 'tab2' }, create: true } })).body.rev === 1);
+  let g = (await call(open.url, 'api/groups')).body;
+  ok('groups start empty with a revision', g.groups.length === 0 && /^[0-9a-f]{16}$/.test(g.rev), g);
+  r = await call(open.url, 'api/groups', { method: 'PUT', body: { base: g.rev, groups: [{ id: 'g1', name: 'Camp', items: [] }] } });
+  ok('groups save from the current revision', r.status === 200 && r.body.rev !== g.rev && (await call(open.url, 'api/groups')).body.groups[0].name === 'Camp');
+  ok('groups save from an older revision is refused', (await call(open.url, 'api/groups', { method: 'PUT', body: { base: g.rev, groups: [] } })).status === 409 && (await call(open.url, 'api/groups')).body.groups.length === 1);
+  ok('groups must be a list', (await call(open.url, 'api/groups', { method: 'PUT', body: { base: r.body.rev, groups: { a: 1 } } })).status === 400);
+  ok('delete from an older revision is refused', (await call(open.url, 'api/tables/tab1?base=1', { method: 'DELETE' })).status === 409 && (await call(open.url, 'api/tables')).body.length === 2);
+  ok('delete with no revision is refused', (await call(open.url, 'api/tables/tab1', { method: 'DELETE' })).status === 409);
+  await call(open.url, 'api/tables/tab2?base=1', { method: 'DELETE' });
+  ok('delete works', (await call(open.url, 'api/tables/tab1?base=3', { method: 'DELETE' })).status === 200 && (await call(open.url, 'api/tables')).body.length === 0 && readdirSync(join(open.data, 'tables')).length === 0);
+
+  /* The display belongs to one table at a time. */
+  const pic = (table, extra) => ({ method: 'PUT', body: Object.assign({ bmf: 'state', table, S: { tokens: [] }, measure: null }, extra) });
+  ok('first picture must carry its images', (await call(open.url, 'api/display', pic('t1'))).body.resend === true);
+  ok('whole picture is accepted', (await call(open.url, 'api/display', pic('t1', { src: 'data:a', assets: [{ id: 'x' }] }))).body.ok === true);
+  ok('later picture may leave images out', (await call(open.url, 'api/display', pic('t1'))).body.ok === true);
+  ok('another table must send its own images', (await call(open.url, 'api/display', pic('t2'))).body.resend === true);
+  await call(open.url, 'api/display', pic('t2', { src: null, assets: [] }));
+  await call(open.url, 'api/display', { method: 'PUT', body: { bmf: 'idle', table: 't1' } });
+  ok('closing another table leaves the display alone', (await call(open.url, 'api/display', pic('t2'))).body.ok === true);
+  await call(open.url, 'api/display', { method: 'PUT', body: { bmf: 'idle', table: 't2' } });
+  ok('closing the shown table blanks it', (await call(open.url, 'api/display', pic('t2'))).body.resend === true);
+  ok('unknown route is 404', (await call(open.url, 'api/nothing')).status === 404);
+
+  /* ---------- Start-up rules ---------- */
+  let refused = '';
+  try { await create(options(['--host', '0.0.0.0', '--port', '0', '--data', open.data], {})); } catch (e) { refused = e.message; }
+  ok('refuses the network with no password', /no password/.test(refused), refused);
+  refused = '';
+  try { await create(options(['--allow-host', 'map.example.org', '--port', '0', '--data', open.data], {})); } catch (e) { refused = e.message; }
+  ok('refuses an extra host name with no password', /no password/.test(refused), refused);
+  refused = '';
+  try { options(['--allow-host', 'bad/name'], {}); } catch (e) { refused = e.message; }
+  ok('refuses a malformed host name', /plain host name/.test(refused), refused);
+
+  /* ---------- With a password ---------- */
+  const secret = randomUUID();
+  const locked = await serve({ BMF_PASSWORD: secret });
+  r = await call(locked.url, 'api/info');
+  ok('info hides details before sign-in', r.body.password === true && r.body.authed === false && !('displayKey' in r.body) && !('addresses' in r.body), r.body);
+  ok('tables need the password', (await call(locked.url, 'api/tables')).status === 401);
+  ok('saving needs the password', (await call(locked.url, 'api/tables/tab1', { method: 'PUT', body: { meta: {}, data: T } })).status === 401);
+  ok('display push needs the password', (await call(locked.url, 'api/display', { method: 'PUT', body: { bmf: 'idle' } })).status === 401);
+  ok('wrong password is refused', (await call(locked.url, 'api/login', { method: 'POST', body: { password: 'nope' } })).status === 401);
+  r = await call(locked.url, 'api/login', { method: 'POST', body: { password: secret } });
+  let token = r.body && r.body.token;
+  ok('right password gives a token', r.status === 200 && /^[0-9a-f]{64}$/.test(token || ''));
+  ok('token is not the password', token !== secret);
+  r = await call(locked.url, 'api/info', { token });
+  ok('token signs in', r.body.authed === true && r.body.displayKey === locked.key && locked.key.length === 24);
+  ok('a wrong token is refused', (await call(locked.url, 'api/tables', { token: token.replace(/.$/, token.endsWith('0') ? '1' : '0') })).status === 401);
+  ok('display feed needs the key', (await call(locked.url, 'api/display/events')).status === 401 && (await call(locked.url, 'api/display/events?k=wrong')).status === 401);
+  ok('a right password does not use up tries', (await Promise.all(Array.from({ length: 15 }, () => call(locked.url, 'api/login', { method: 'POST', body: { password: secret } })))).filter(x => x.status === 200).length >= 10);
+  const burst = await Promise.all(Array.from({ length: 60 }, (_, i) => call(locked.url, 'api/login', { method: 'POST', body: { password: 'x' + i } })));
+  ok('guesses sent side by side still hit the limit', burst.filter(x => x.status === 401).length <= 10 && burst.filter(x => x.status === 429).length >= 50, burst.map(x => x.status).join());
+  ok('ten wrong passwords lock sign-in', (await call(locked.url, 'api/login', { method: 'POST', body: { password: secret } })).status === 429);
+
+  /* A proxy passes its own host name through. A new password ends the old display addresses. */
+  const proxied = await serve({ BMF_PASSWORD: secret, BMF_ALLOW_HOST: 'map.example.org' });
+  ok('an allowed host name is accepted', (await rawGet(proxied.port, '/api/info', 'map.example.org')) === 200 && (await rawGet(proxied.port, '/api/info', 'other.example.org')) === 403);
+  for (let i = 0; i < 15; i++) await call(proxied.url, 'api/login', { method: 'POST', body: 'password=x', type: 'text/plain' });
+  r = await call(proxied.url, 'api/login', { method: 'POST', body: { password: secret } });
+  ok('plain-text posts do not use up tries', r.status === 200);
+  ok('a proxied server offers the display address', (await call(proxied.url, 'api/info', { token: r.body.token })).body.proxy === true && (await call(open.url, 'api/info')).body.proxy === false);
+  const changed = await create(options(['--port', '0', '--data', proxied.data], { BMF_PASSWORD: secret + 'x' }));
+  ok('display key changes with the password', changed.displayKey.length === 24 && changed.displayKey !== proxied.key);
+
+  /* ---------- Two browsers on one server ---------- */
+  const site = await serve({ BMF_PASSWORD: secret });
+  token = (await call(site.url, 'api/login', { method: 'POST', body: { password: secret } })).body.token; // each data folder signs its own tokens
+  const a = await launch(9340); browsers.push(a);
+  await a.goto(site.url); await a.sleep(600);
+  ok('sign-in box shows', await a.ev(`!document.getElementById('loginBox').hidden && document.querySelector('.lobby-actions').hidden`));
+  await a.ev(`(()=>{document.getElementById('loginPass').value='wrong';document.getElementById('loginBox').requestSubmit();})()`); await a.sleep(500);
+  ok('wrong password shows a message', await a.ev(`!document.getElementById('loginErr').hidden && !document.getElementById('loginBox').hidden`));
+  await a.ev(`(()=>{document.getElementById('loginPass').value=${JSON.stringify(secret)};document.getElementById('loginBox').requestSubmit();})()`); await a.sleep(900);
+  ok('signed in', await a.ev(`document.getElementById('loginBox').hidden && !document.querySelector('.lobby-actions').hidden`));
+  ok('start screen names the server', /saved on the server at 127\.0\.0\.1/.test(await a.ev(`document.getElementById('storeNote').textContent`)));
+  await a.ev(`document.getElementById('btnGotIt').click()`); await a.ev(`document.getElementById('btnDemo').click()`); await a.sleep(900);
+  const id = await a.ev(`BMF.debug.state().id`);
+  ok('demo table reached the server', (await call(site.url, 'api/tables', { token })).body.some(t => t.id === id && t.tokens === 5));
+  ok('nothing kept in this browser', (await a.ev(`BMF.dbLocal.list().then(l=>l.length)`)) === 0);
+  ok('display address carries the key', (await a.ev(`document.getElementById('netDisplayUrl').value`)).endsWith('?display=1&k=' + site.key) && !(await a.ev(`document.getElementById('netDisplay').hidden`)));
+
+  /* The display on a third device: no opener, fed by the server. */
+  const d = await launch(9342); browsers.push(d);
+  await d.goto(site.url + '?display=1&k=' + site.key); await d.sleep(1200);
+  ok('display shows the table', (await d.ev(`BMF.debug.state() && BMF.debug.state().tokens.length`)) === 5);
+  ok('display gets no hit points, notes or log', await d.ev(`(()=>{const s=BMF.debug.state();return s.tokens.every(t=>t.hp===0)&&!s.notes.length&&!s.log.length;})()`));
+  await a.ev(`(()=>{const i=document.getElementById('tableName');i.value='Shared';i.dispatchEvent(new Event('input'));})()`);
+  await a.ev(`BMF.debug.addCustomText('Ogre | 40')`); await a.sleep(1200);
+  ok('display follows a change', (await d.ev(`BMF.debug.state().tokens.length`)) === 6);
+  const bad = await launch(9343); browsers.push(bad);
+  await bad.goto(site.url + '?display=1&k=wrong'); await bad.sleep(1200);
+  ok('display with a wrong key gets nothing', (await bad.ev(`BMF.debug.state()`)) === null && /refused/.test(await bad.ev(`document.getElementById('displayHint').textContent`)));
+  bad.errors.length = 0; // the refused feed logs a 401 on purpose
+
+  /* A second device opens the same table. */
+  const b = await launch(9341); browsers.push(b);
+  await b.goto(site.url); await b.sleep(600);
+  await b.ev(`(()=>{document.getElementById('loginPass').value=${JSON.stringify(secret)};document.getElementById('loginBox').requestSubmit();})()`); await b.sleep(900);
+  await b.ev(`document.getElementById('btnGotIt').click()`);
+  ok('second device lists the table', /Shared/.test(await b.ev(`document.getElementById('continueInfo').textContent`)), await b.ev(`document.getElementById('continueInfo').textContent`));
+  await b.ev(`document.getElementById('btnContinue').click()`); await b.sleep(900);
+  ok('second device opens it', (await b.ev(`BMF.debug.state().id`)) === id && (await b.ev(`BMF.debug.state().tokens.length`)) === 6);
+  await b.ev(`(()=>{const i=document.getElementById('tableName');i.value='From B';i.dispatchEvent(new Event('input'));})()`); await b.sleep(900);
+  ok('second device saves', (await call(site.url, 'api/tables', { token })).body.find(t => t.id === id).name === 'From B');
+  /* The first device still holds the older revision. Its next save is refused and it asks. */
+  await a.ev(`(()=>{const i=document.getElementById('tableName');i.value='From A';i.dispatchEvent(new Event('input'));})()`); await a.sleep(900);
+  ok('older copy is not written', (await call(site.url, 'api/tables', { token })).body.find(t => t.id === id).name === 'From B');
+  ok('first device asks which copy to keep', /another device/.test(await a.ev(`document.getElementById('confirmDlg').hidden ? '' : document.getElementById('confirmText').textContent`)));
+  await a.ev(`document.getElementById('btnConfirmYes').click()`); await a.sleep(900);
+  ok('keeping this copy replaces the other', (await call(site.url, 'api/tables', { token })).body.find(t => t.id === id).name === 'From A');
+  await a.ev(`(()=>{const i=document.getElementById('tableName');i.value='From A again';i.dispatchEvent(new Event('input'));})()`); await a.sleep(900);
+  ok('saves carry on after that', (await call(site.url, 'api/tables', { token })).body.find(t => t.id === id).name === 'From A again');
+
+  /* Leaving the table blanks the display. */
+  await a.ev(`BMF.dbLocal.save({id:'loc1',name:'Old local',updated:1,tokens:6,cols:22,rows:17},Object.assign(JSON.parse(JSON.stringify(BMF.debug.state())),{id:'loc1',name:'Old local'}))`);
+  await a.ev(`document.getElementById('btnLobby').click()`); await a.sleep(1200);
+  ok('display blanks when the table closes', (await d.ev(`BMF.debug.state()`)) === null);
+
+  /* Edits caught by a closing page come back as a table of their own when the server has moved on. */
+  const cur = (await call(site.url, 'api/tables/' + id, { token })).body;
+  await a.ev(`(()=>{const s=${JSON.stringify(Object.assign({}, cur.data, { name: 'Late edit' }))};localStorage.setItem('bmf.left.'+s.id+'.old',JSON.stringify(s));localStorage.setItem('bmf.leftrev.'+s.id+'.old',JSON.stringify({rev:1,at:1}));})()`);
+  await a.goto(site.url); await a.sleep(900);
+  let all = (await call(site.url, 'api/tables', { token })).body;
+  ok('older leave-time copy becomes its own table', all.some(t => t.name === 'Late edit (recovered)') && all.find(t => t.id === id).name === 'From A again', all.map(t => t.name));
+  ok('leave-time copy is cleared', await a.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
+  await a.ev(`(()=>{localStorage.setItem('bmf.left.'+${JSON.stringify(id)}+'.old',${JSON.stringify(JSON.stringify(cur.data))});localStorage.setItem('bmf.leftrev.'+${JSON.stringify(id)}+'.old',JSON.stringify({rev:1,at:1}));})()`);
+  await a.goto(site.url); await a.sleep(900);
+  ok('a copy the server already holds adds nothing', (await call(site.url, 'api/tables', { token })).body.length === all.length && await a.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
+  /* Copies are kept per table, and one that cannot be stored yet does not block the others. */
+  await a.ev(`(()=>{localStorage.setItem('bmf.left.bad','{not json');localStorage.setItem('bmf.pending',JSON.stringify(Object.assign(${JSON.stringify(cur.data)},{id:'legacy1',name:'Legacy copy'})));})()`);
+  await a.goto(site.url); await a.sleep(900);
+  ok('a legacy single copy is still stored', (await call(site.url, 'api/tables', { token })).body.some(t => t.id === 'legacy1' && t.name === 'Legacy copy'));
+  all = (await call(site.url, 'api/tables', { token })).body;
+
+  /* A copy in the browser never replaces a table the server holds. */
+  await a.ev(`BMF.dbLocal.save({id:${JSON.stringify(id)},name:'Stale local',updated:1,tokens:6,cols:22,rows:17},Object.assign(${JSON.stringify(cur.data)},{name:'Stale local'}))`);
+
+  /* Tables kept in a browser can be copied up. */
+  await a.goto(site.url); await a.sleep(900);
+  ok('upload button offers the local tables', /Copy 2 tables from this browser/.test(await a.ev(`document.getElementById('btnUpload').hidden ? '' : document.getElementById('btnUpload').textContent`)));
+  await a.ev(`document.getElementById('btnGotIt').click()`); await a.ev(`document.getElementById('btnUpload').click()`); await a.sleep(900);
+  ok('local table copied to the server', (await call(site.url, 'api/tables', { token })).body.some(t => t.id === 'loc1' && t.name === 'Old local'));
+  ok('browser keeps its own copies', (await a.ev(`BMF.dbLocal.list().then(l=>l.length)`)) === 2);
+  ok('browser copy did not replace the server table', (await call(site.url, 'api/tables', { token })).body.find(t => t.id === id).name === 'From A again');
+
+  /* Saved groups: a list that failed to load is never written over, and a stale list is refused. */
+  await a.ev(`document.getElementById('btnContinue').click()`); await a.sleep(700);
+  g = (await call(site.url, 'api/groups', { token })).body;
+  await call(site.url, 'api/groups', { method: 'PUT', token, body: { base: g.rev, groups: [{ id: 'far', name: 'From afar', items: [{ k: 'crate', dx: 0, dy: 0, w: 1, h: 1 }] }] } });
+  const before = await a.ev(`BMF.debug.groups().length`);
+  await a.ev(`BMF.debug.storeGroups()`); await a.sleep(800);
+  ok('stale group list is refused and reloaded', before === 0 && (await a.ev(`BMF.debug.groups().length`)) === 1 && (await call(site.url, 'api/groups', { token })).body.groups.length === 1, [before, await a.ev(`BMF.debug.groups().length`)]);
+  for (const x of [a, b, d]) if (x.errors.some(e => !e.startsWith('LOG Failed to load resource'))) { fail++; console.log(x.errors.join('\n')); }
+} catch (e) { fail++; console.log('TEST CRASH ' + e.stack); for (const x of browsers) if (x.errors.length) console.log(x.errors.join('\n')); }
+for (const x of browsers) x.close();
+for (const s of servers) s.close();
+console.log(pass + ' passed, ' + fail + ' failed');
+process.exit(fail ? 1 : 0);

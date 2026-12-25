@@ -61,6 +61,8 @@ code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .lobby-card h1 { font-size: 30px; color: var(--gold2); text-shadow: 0 2px 12px rgba(212,175,55,.3); }
 .tag { color: var(--muted); margin: 8px 0 20px; }
 .lobby-actions { display: flex; flex-direction: column; gap: 10px; }
+.lobby-actions[hidden], .login[hidden] { display: none; }
+.login { display: flex; flex-direction: column; gap: 10px; text-align: left; }
 .continue-row { display: flex; gap: 8px; align-items: stretch; }
 .continue-row .big { flex: 1; }
 .fine { color: var(--muted); font-size: 12px; margin: 18px 0 0; }

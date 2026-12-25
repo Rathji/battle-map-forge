@@ -19,6 +19,9 @@ desktop.ini
 .claude/worktrees/
 .claude/settings.local.json
 
+# Tables kept by the server
+/data/
+
 # Test screenshots
 .shots/
 
