@@ -66,16 +66,43 @@ try {
   ok('broken JSON is refused', (await call(open.url, 'api/tables/tab1', { method: 'PUT', body: '{' })).status === 400);
   ok('missing table is 404', (await call(open.url, 'api/tables/nope')).status === 404);
   ok('table file is on disk', readdirSync(join(open.data, 'tables')).join() === 'tab1.json');
-  ok('groups start empty', (await call(open.url, 'api/groups')).body.length === 0);
-  ok('groups save', (await call(open.url, 'api/groups', { method: 'PUT', body: [{ id: 'g1', name: 'Camp', items: [] }] })).status === 200 && (await call(open.url, 'api/groups')).body[0].name === 'Camp');
-  ok('groups must be a list', (await call(open.url, 'api/groups', { method: 'PUT', body: { a: 1 } })).status === 400);
-  ok('delete works', (await call(open.url, 'api/tables/tab1', { method: 'DELETE' })).status === 200 && (await call(open.url, 'api/tables')).body.length === 0 && readdirSync(join(open.data, 'tables')).length === 0);
+  r = await call(open.url, 'api/tables/tab1', { method: 'PUT', body: { meta: { name: 'Again' }, data: T, create: true } });
+  ok('create is refused when the table exists', r.status === 409 && (await call(open.url, 'api/tables')).body[0].name === 'Forced');
+  ok('create stores a new table', (await call(open.url, 'api/tables/tab2', { method: 'PUT', body: { meta: { name: 'New' }, data: { id: 'tab2' }, create: true } })).body.rev === 1);
+  let g = (await call(open.url, 'api/groups')).body;
+  ok('groups start empty with a revision', g.groups.length === 0 && /^[0-9a-f]{16}$/.test(g.rev), g);
+  r = await call(open.url, 'api/groups', { method: 'PUT', body: { base: g.rev, groups: [{ id: 'g1', name: 'Camp', items: [] }] } });
+  ok('groups save from the current revision', r.status === 200 && r.body.rev !== g.rev && (await call(open.url, 'api/groups')).body.groups[0].name === 'Camp');
+  ok('groups save from an older revision is refused', (await call(open.url, 'api/groups', { method: 'PUT', body: { base: g.rev, groups: [] } })).status === 409 && (await call(open.url, 'api/groups')).body.groups.length === 1);
+  ok('groups must be a list', (await call(open.url, 'api/groups', { method: 'PUT', body: { base: r.body.rev, groups: { a: 1 } } })).status === 400);
+  ok('delete from an older revision is refused', (await call(open.url, 'api/tables/tab1?base=1', { method: 'DELETE' })).status === 409 && (await call(open.url, 'api/tables')).body.length === 2);
+  ok('delete with no revision is refused', (await call(open.url, 'api/tables/tab1', { method: 'DELETE' })).status === 409);
+  await call(open.url, 'api/tables/tab2?base=1', { method: 'DELETE' });
+  ok('delete works', (await call(open.url, 'api/tables/tab1?base=3', { method: 'DELETE' })).status === 200 && (await call(open.url, 'api/tables')).body.length === 0 && readdirSync(join(open.data, 'tables')).length === 0);
+
+  /* The display belongs to one table at a time. */
+  const pic = (table, extra) => ({ method: 'PUT', body: Object.assign({ bmf: 'state', table, S: { tokens: [] }, measure: null }, extra) });
+  ok('first picture must carry its images', (await call(open.url, 'api/display', pic('t1'))).body.resend === true);
+  ok('whole picture is accepted', (await call(open.url, 'api/display', pic('t1', { src: 'data:a', assets: [{ id: 'x' }] }))).body.ok === true);
+  ok('later picture may leave images out', (await call(open.url, 'api/display', pic('t1'))).body.ok === true);
+  ok('another table must send its own images', (await call(open.url, 'api/display', pic('t2'))).body.resend === true);
+  await call(open.url, 'api/display', pic('t2', { src: null, assets: [] }));
+  await call(open.url, 'api/display', { method: 'PUT', body: { bmf: 'idle', table: 't1' } });
+  ok('closing another table leaves the display alone', (await call(open.url, 'api/display', pic('t2'))).body.ok === true);
+  await call(open.url, 'api/display', { method: 'PUT', body: { bmf: 'idle', table: 't2' } });
+  ok('closing the shown table blanks it', (await call(open.url, 'api/display', pic('t2'))).body.resend === true);
   ok('unknown route is 404', (await call(open.url, 'api/nothing')).status === 404);
 
   /* ---------- Start-up rules ---------- */
   let refused = '';
   try { await create(options(['--host', '0.0.0.0', '--port', '0', '--data', open.data], {})); } catch (e) { refused = e.message; }
   ok('refuses the network with no password', /no password/.test(refused), refused);
+  refused = '';
+  try { await create(options(['--allow-host', 'map.example.org', '--port', '0', '--data', open.data], {})); } catch (e) { refused = e.message; }
+  ok('refuses an extra host name with no password', /no password/.test(refused), refused);
+  refused = '';
+  try { options(['--allow-host', 'bad/name'], {}); } catch (e) { refused = e.message; }
+  ok('refuses a malformed host name', /plain host name/.test(refused), refused);
 
   /* ---------- With a password ---------- */
   const secret = randomUUID();
@@ -94,8 +121,16 @@ try {
   ok('token signs in', r.body.authed === true && r.body.displayKey === locked.key && locked.key.length === 24);
   ok('a wrong token is refused', (await call(locked.url, 'api/tables', { token: token.replace(/.$/, token.endsWith('0') ? '1' : '0') })).status === 401);
   ok('display feed needs the key', (await call(locked.url, 'api/display/events')).status === 401 && (await call(locked.url, 'api/display/events?k=wrong')).status === 401);
-  for (let i = 0; i < 9; i++) await call(locked.url, 'api/login', { method: 'POST', body: { password: 'x' + i } });
+  ok('a right password does not use up tries', (await Promise.all(Array.from({ length: 15 }, () => call(locked.url, 'api/login', { method: 'POST', body: { password: secret } })))).filter(x => x.status === 200).length >= 10);
+  const burst = await Promise.all(Array.from({ length: 60 }, (_, i) => call(locked.url, 'api/login', { method: 'POST', body: { password: 'x' + i } })));
+  ok('guesses sent side by side still hit the limit', burst.filter(x => x.status === 401).length <= 10 && burst.filter(x => x.status === 429).length >= 50, burst.map(x => x.status).join());
   ok('ten wrong passwords lock sign-in', (await call(locked.url, 'api/login', { method: 'POST', body: { password: secret } })).status === 429);
+
+  /* A proxy passes its own host name through. A new password ends the old display addresses. */
+  const proxied = await serve({ BMF_PASSWORD: secret, BMF_ALLOW_HOST: 'map.example.org' });
+  ok('an allowed host name is accepted', (await rawGet(proxied.port, '/api/info', 'map.example.org')) === 200 && (await rawGet(proxied.port, '/api/info', 'other.example.org')) === 403);
+  const changed = await create(options(['--port', '0', '--data', proxied.data], { BMF_PASSWORD: secret + 'x' }));
+  ok('display key changes with the password', changed.displayKey.length === 24 && changed.displayKey !== proxied.key);
 
   /* ---------- Two browsers on one server ---------- */
   const site = await serve({ BMF_PASSWORD: secret });
@@ -151,12 +186,35 @@ try {
   await a.ev(`document.getElementById('btnLobby').click()`); await a.sleep(1200);
   ok('display blanks when the table closes', (await d.ev(`BMF.debug.state()`)) === null);
 
+  /* Edits caught by a closing page come back as a table of their own when the server has moved on. */
+  const cur = (await call(site.url, 'api/tables/' + id, { token })).body;
+  await a.ev(`(()=>{const s=${JSON.stringify(Object.assign({}, cur.data, { name: 'Late edit' }))};localStorage.setItem('bmf.pending',JSON.stringify(s));localStorage.setItem('bmf.pending.rev','1');})()`);
+  await a.goto(site.url); await a.sleep(900);
+  let all = (await call(site.url, 'api/tables', { token })).body;
+  ok('older leave-time copy becomes its own table', all.some(t => t.name === 'Late edit (recovered)') && all.find(t => t.id === id).name === 'From A again', all.map(t => t.name));
+  ok('leave-time copy is cleared', await a.ev(`localStorage.getItem('bmf.pending')===null && localStorage.getItem('bmf.pending.rev')===null`));
+  await a.ev(`(()=>{localStorage.setItem('bmf.pending',${JSON.stringify(JSON.stringify(cur.data))});localStorage.setItem('bmf.pending.rev','1');})()`);
+  await a.goto(site.url); await a.sleep(900);
+  ok('a copy the server already holds adds nothing', (await call(site.url, 'api/tables', { token })).body.length === all.length);
+
+  /* A copy in the browser never replaces a table the server holds. */
+  await a.ev(`BMF.dbLocal.save({id:${JSON.stringify(id)},name:'Stale local',updated:1,tokens:6,cols:22,rows:17},Object.assign(${JSON.stringify(cur.data)},{name:'Stale local'}))`);
+
   /* Tables kept in a browser can be copied up. */
   await a.goto(site.url); await a.sleep(900);
-  ok('upload button offers the local table', /Copy 1 table from this browser/.test(await a.ev(`document.getElementById('btnUpload').hidden ? '' : document.getElementById('btnUpload').textContent`)));
+  ok('upload button offers the local tables', /Copy 2 tables from this browser/.test(await a.ev(`document.getElementById('btnUpload').hidden ? '' : document.getElementById('btnUpload').textContent`)));
   await a.ev(`document.getElementById('btnGotIt').click()`); await a.ev(`document.getElementById('btnUpload').click()`); await a.sleep(900);
   ok('local table copied to the server', (await call(site.url, 'api/tables', { token })).body.some(t => t.id === 'loc1' && t.name === 'Old local'));
-  ok('browser keeps its own copy', (await a.ev(`BMF.dbLocal.list().then(l=>l.length)`)) === 1);
+  ok('browser keeps its own copies', (await a.ev(`BMF.dbLocal.list().then(l=>l.length)`)) === 2);
+  ok('browser copy did not replace the server table', (await call(site.url, 'api/tables', { token })).body.find(t => t.id === id).name === 'From A again');
+
+  /* Saved groups: a list that failed to load is never written over, and a stale list is refused. */
+  await a.ev(`document.getElementById('btnContinue').click()`); await a.sleep(700);
+  g = (await call(site.url, 'api/groups', { token })).body;
+  await call(site.url, 'api/groups', { method: 'PUT', token, body: { base: g.rev, groups: [{ id: 'far', name: 'From afar', items: [{ k: 'crate', dx: 0, dy: 0, w: 1, h: 1 }] }] } });
+  const before = await a.ev(`BMF.debug.groups().length`);
+  await a.ev(`BMF.debug.storeGroups()`); await a.sleep(800);
+  ok('stale group list is refused and reloaded', before === 0 && (await a.ev(`BMF.debug.groups().length`)) === 1 && (await call(site.url, 'api/groups', { token })).body.groups.length === 1, [before, await a.ev(`BMF.debug.groups().length`)]);
   for (const x of [a, b, d]) if (x.errors.some(e => !e.startsWith('LOG Failed to load resource'))) { fail++; console.log(x.errors.join('\n')); }
 } catch (e) { fail++; console.log('TEST CRASH ' + e.stack); for (const x of browsers) if (x.errors.length) console.log(x.errors.join('\n')); }
 for (const x of browsers) x.close();

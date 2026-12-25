@@ -96,7 +96,7 @@
   const remote = {
     async list() {
       const a = await net.api('tables');
-      a.forEach(m => { if (!revs.has(m.id)) revs.set(m.id, m.rev); });
+      a.forEach(m => revs.set(m.id, m.rev)); // the list is read only while no table is open, so it is the freshest word on every table
       return a.filter(m => m && typeof m.id === 'string').sort((x, y) => (y.updated || 0) - (x.updated || 0));
     },
     async load(id) {
@@ -109,8 +109,20 @@
       const r = await net.api('tables/' + encodeURIComponent(meta.id), { method: 'PUT', body: { meta, data, base: revs.get(meta.id), force: !!force } });
       revs.set(meta.id, r.rev);
     },
-    async remove(id) { await net.api('tables/' + encodeURIComponent(id), { method: 'DELETE' }); revs.delete(id); }
+    /* Stores a table only when the server holds none under its id. */
+    async add(meta, data) {
+      const r = await net.api('tables/' + encodeURIComponent(meta.id), { method: 'PUT', body: { meta, data, create: true } });
+      revs.set(meta.id, r.rev);
+    },
+    async remove(id) {
+      if (!revs.has(id)) return; // never stored, so there is nothing to delete
+      await net.api('tables/' + encodeURIComponent(id) + '?base=' + revs.get(id), { method: 'DELETE' });
+      revs.delete(id);
+    },
+    rev: id => revs.get(id),
+    setRev(id, rev) { if (Number.isInteger(rev)) revs.set(id, rev); else revs.delete(id); }
   };
+  local.add = local.save; local.rev = () => undefined; local.setRev = () => {};
 
   B.dbLocal = local;
   B.db = net.on ? remote : local;

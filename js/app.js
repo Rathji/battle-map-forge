@@ -4,7 +4,7 @@
   const U = B.util;
   const $ = id => document.getElementById(id);
   const GROUP_KEY = 'bmf.groups', MAX_GROUPS = 40, MAX_GROUP_ITEMS = 200;
-  const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
+  const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', PENDING_REV = 'bmf.pending.rev', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
   const MAX_WALLS = B.io.MAX_WALLS;
   const DISPLAY = /[?&]display=1(&|$)/.test(location.search); // this window is the player display
   const BLOCKERS = { pillar: 1, statue: 1, rock: 1, tree: 1, pine: 1 }; // objects that block sight when first placed
@@ -65,6 +65,7 @@
   }
   /* The server refused a save because another device saved this table after this one opened it. The dungeon master picks which copy stays. */
   let stale = false;
+  const HERE = B.net.on ? 'The server' : 'This device', WHERE = B.net.on ? 'on the server' : 'on this device';
   async function conflict(s) {
     const keep = await ask('"' + s.name + '" was saved from another device after this one opened it. Keep the copy on this device and replace the other one?', 'Keep this copy');
     if (S !== s) return;
@@ -75,7 +76,7 @@
   /* A page that is closing may not finish a database write. A copy in localStorage covers that, and the next visit moves it into the saved list. */
   function saveOnLeave() {
     if (!S || stale || !(saveTimer || writing)) return;
-    try { if (!pristine(S)) store.set(PENDING_KEY, JSON.stringify(S)); } catch (e) { /* too large for localStorage: the database write still runs */ }
+    try { if (!pristine(S)) { store.set(PENDING_KEY, JSON.stringify(S)); store.set(PENDING_REV, String(B.db.rev(S.id))); } } catch (e) { /* too large for localStorage: the database write still runs */ }
     saveNow();
   }
   /* Turns stored data into a valid table, or null when it is not one. */
@@ -100,8 +101,18 @@
       let s = null;
       try { s = normalise(JSON.parse(old)); } catch (e) { /* unreadable save */ }
       try {
-        if (s && !pristine(s)) { if (key === SAVE_KEY && s.name === DEFAULT_NAME) s.name = 'My table'; await B.db.save(summary(s), s); }
-        store.del(key);
+        if (s && !pristine(s)) {
+          if (key === SAVE_KEY && s.name === DEFAULT_NAME) s.name = 'My table';
+          if (key === PENDING_KEY) B.db.setRev(s.id, parseInt(store.get(PENDING_REV), 10)); // the revision this copy was made from
+          try { await B.db.save(summary(s), s); }
+          catch (e) {
+            if (e.code !== 'conflict') throw e;
+            /* The server moved on. When it already holds these exact edits the copy is spent. Otherwise it becomes a table of its own, so neither side is lost. */
+            const cur = await B.db.load(s.id);
+            if (JSON.stringify(cur) !== old) { s.id = U.uid(); s.name = (s.name + ' (recovered)').slice(0, 40); await B.db.add(summary(s), s); }
+          }
+        }
+        store.del(key); if (key === PENDING_KEY) store.del(PENDING_REV);
       } catch (e) { /* the copy stays where it is */ }
     }
   }
@@ -114,7 +125,7 @@
   function queueDisplay() { if (DISPLAY) return; if (displayOpen() && !dispTimer) dispTimer = setTimeout(pushDisplay, 40); queueNet(); }
   /* What players may see, as one message. sent remembers which images the receiver already holds. */
   function displayMsg(sent) {
-    const msg = { bmf: 'state', measure: ui.measure, S: { cols: S.cols, rows: S.rows, walls: S.walls, fog: S.fog, initCurrent: S.initCurrent, initAsc: S.initAsc, tiles: S.tiles, props: S.props,
+    const msg = { bmf: 'state', table: S.id, measure: ui.measure, S: { cols: S.cols, rows: S.rows, walls: S.walls, fog: S.fog, initCurrent: S.initCurrent, initAsc: S.initAsc, tiles: S.tiles, props: S.props,
       tokens: S.tokens.map(t => Object.assign({}, t, { hp: 0 })), map: { id: S.map.id } } };
     if (sent.src !== S.map.src) { msg.src = S.map.src || null; sent.src = S.map.src; }
     const akey = S.assets.map(a => a.id).join();
@@ -122,7 +133,7 @@
     return msg;
   }
   /* With a server behind the page, the same picture goes there too, so a display on another device can follow it. */
-  let netSent = null, netTimer = 0, netBusy = false, netAgain = false;
+  let netSent = null, netTimer = 0, netBusy = false, netAgain = false, netTable = '';
   function queueNet() { if (!DISPLAY && B.net.on && B.net.info && B.net.info.authed && !netTimer) netTimer = setTimeout(pushNet, 150); }
   async function pushNet() {
     netTimer = 0;
@@ -130,8 +141,8 @@
     netBusy = true;
     try {
       let msg;
-      if (!S || !active) { netSent = null; msg = { bmf: 'idle' }; }
-      else msg = displayMsg(netSent || (netSent = { src: undefined, akey: null }));
+      if (!S || !active) { netSent = null; msg = { bmf: 'idle', table: netTable }; }
+      else { netTable = S.id; msg = displayMsg(netSent || (netSent = { src: undefined, akey: null })); }
       const r = await B.net.api('display', { method: 'PUT', body: msg });
       if (r && r.resend) { netSent = null; netAgain = true; } // the server restarted and needs the images again
     } catch (e) { netSent = null; } // the next change sends a full picture
@@ -630,6 +641,13 @@
     return out;
   }
   function loadGroups() { try { return cleanGroups(JSON.parse(store.get(GROUP_KEY))); } catch (e) { return []; } }
+  /* On a server the group list carries a revision. null means the list never loaded, and then nothing is written over it. */
+  let groupRev = null, groupChain = Promise.resolve();
+  async function fetchGroups() {
+    try { const r = await B.net.api('groups'); groups = cleanGroups(r.groups); groupRev = r.rev; }
+    catch (e) { groups = []; groupRev = null; }
+    palReady = false; if (active) ensurePalettes();
+  }
   function cleanGroups(a) {
     try {
       return (Array.isArray(a) ? a : []).slice(0, MAX_GROUPS).map(g => ({
@@ -639,7 +657,18 @@
     } catch (e) { return []; }
   }
   function storeGroups() {
-    if (B.net.on) { B.net.api('groups', { method: 'PUT', body: groups }).catch(() => toast('The server did not save the groups.', true)); return true; }
+    if (B.net.on) {
+      if (groupRev === null) { toast('The saved groups did not load from the server. Reload the page before changing them.', true); return false; }
+      /* Saves go one after another, each from the revision the last one left. */
+      groupChain = groupChain.then(async () => {
+        try { groupRev = (await B.net.api('groups', { method: 'PUT', body: { base: groupRev, groups } })).rev; }
+        catch (e) {
+          if (e.code !== 'conflict') return toast('The server did not save the groups.', true);
+          await fetchGroups(); toast('The saved groups changed on another device. The list here now matches the server, so make the change again.', true);
+        }
+      });
+      return true;
+    }
     try { store.set(GROUP_KEY, JSON.stringify(groups)); return true; }
     catch (e) { toast('This device is out of storage, so the group was not saved.', true); return false; }
   }
@@ -685,21 +714,23 @@
   async function saveGroup() {
     const list = selProps();
     if (!list.length) return toast('Select the objects to save first.', true);
-    if (groups.length >= MAX_GROUPS) return toast('This device holds up to ' + MAX_GROUPS + ' saved groups. Remove one first.', true);
+    if (groups.length >= MAX_GROUPS) return toast(HERE + ' holds up to ' + MAX_GROUPS + ' saved groups. Remove one first.', true);
     if (list.length > MAX_GROUP_ITEMS) return toast('A group holds up to ' + MAX_GROUP_ITEMS + ' objects.', true);
     const items = pack(list);
-    const name = await ask('Save ' + plural(list.length, 'object') + ' as a group. The group is kept on this device for every table.', 'Save group', propName(list[0]) + (list.length > 1 ? ' set' : ''));
+    const name = await ask('Save ' + plural(list.length, 'object') + ' as a group. The group is kept ' + WHERE + ' for every table.', 'Save group', propName(list[0]) + (list.length > 1 ? ' set' : ''));
     if (name === false) return;
     const g = { id: U.uid(), name: (name || 'Group').slice(0, 40), items, thumb: groupThumb(items) };
     groups.push(g);
-    if (!storeGroups()) { groups.pop(); return; }
+    if (!storeGroups()) { groups = groups.filter(x => x !== g); return; }
     palReady = false; ensurePalettes(); toast('Group saved. Pick it under Saved groups to place it.');
     if (items.some(i => i.k.indexOf('a:') === 0)) toast('Imported images in the group appear only in tables that hold those images.', true);
   }
   async function removeGroup(id) {
     const g = groups.find(x => x.id === id);
-    if (!g || !(await ask('Remove the saved group "' + g.name + '" from this device? Objects already placed stay.', 'Remove group'))) return;
-    groups = groups.filter(x => x !== g); storeGroups();
+    if (!g || !(await ask('Remove the saved group "' + g.name + '" from ' + (B.net.on ? 'the server' : 'this device') + '? Objects already placed stay.', 'Remove group'))) return;
+    const before = groups;
+    groups = groups.filter(x => x !== g);
+    if (!storeGroups()) { groups = before; return; }
     if (ui.build.tool === 'group' && ui.build.key === id) { ui.build.tool = 'select'; ui.build.key = null; }
     palReady = false; ensurePalettes();
   }
@@ -1902,7 +1933,7 @@
   async function deleteTable(id) {
     const t = tables.find(x => x.id === id);
     if (!t || !(await ask('Delete "' + t.name + '" from ' + (B.net.on ? 'the server' : 'this device') + '? This cannot be undone.', 'Delete save'))) return;
-    await B.db.remove(id).catch(() => { /* storage unavailable */ });
+    await B.db.remove(id).catch(e => { if (e && e.code === 'conflict') toast('That table changed on another device, so it was not deleted. The list is now up to date.', true); });
     refreshLobby();
   }
   function demo() {
@@ -1934,7 +1965,7 @@
   }
   async function startFresh(make, entry) {
     await refreshLobby();
-    if (tables.length >= MAX_TABLES) { await ask('This device already holds ' + MAX_TABLES + ' saved tables. Delete one from the saved list to start another.', 'OK'); return; }
+    if (tables.length >= MAX_TABLES) { await ask(HERE + ' already holds ' + MAX_TABLES + ' saved tables. Delete one from the saved list to start another.', 'OK'); return; }
     start(make(), entry);
   }
   function wipe(entry, done) {
@@ -1981,7 +2012,7 @@
   setInterval(() => { if (disp && disp.closed) { disp = null; syncDisplayBtn(); } }, 1500);
   window.addEventListener('pagehide', () => {
     if (displayOpen()) try { disp.postMessage({ bmf: 'idle' }, '*'); } catch (e) { /* display gone */ }
-    if (!DISPLAY && B.net.on && active) B.net.api('display', { method: 'PUT', body: { bmf: 'idle' }, keepalive: true }).catch(() => { /* the server is gone too */ });
+    if (!DISPLAY && B.net.on && active) B.net.api('display', { method: 'PUT', body: { bmf: 'idle', table: S.id }, keepalive: true }).catch(() => { /* the server is gone too */ });
   });
   $('btnExitFull').onclick = () => setFull(false);
 
@@ -2134,7 +2165,7 @@
     const info = B.net.info;
     $('loginBox').hidden = true; lobbyActions.hidden = false;
     $('storeNote').textContent = 'Tables are saved on the server at ' + location.host + '. Nothing is sent anywhere else.';
-    groups = cleanGroups(await B.net.api('groups').catch(() => [])); palReady = false;
+    await fetchGroups();
     await migrate(); await refreshLobby();
     /* The address a television or tablet opens. A server that accepts only this computer has none to give. */
     const here = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname), host = here && info.addresses[0] ? info.addresses[0] + ':' + info.port : location.host;
@@ -2166,7 +2197,7 @@
     for (const m of await B.dbLocal.list().catch(() => [])) {
       const s = normalise(await B.dbLocal.load(m.id).catch(() => null));
       if (!s) continue;
-      try { await B.db.save(summary(s), s); done++; } catch (e) { skipped++; }
+      try { await B.db.add(summary(s), s); done++; } catch (e) { skipped++; }
     }
     await refreshLobby();
     toast('Copied ' + plural(done, 'table') + (skipped ? '. Skipped ' + skipped + ' that the server already holds or refused.' : ''), !!skipped && !done);
@@ -2178,5 +2209,5 @@
 
   /* Read-only hooks for checking the app from the console. */
   B.debug = { state: () => S, view: () => view, visible: () => (S ? computeVisible(tok(ui.sel) ? [tok(ui.sel)] : S.tokens) : null), importText: t => importScene(new File([t], 'scene.json')), addCustomText: t => { $('customBox').value = t; addCustom(); },
-    tables: () => B.db.list(), groups: () => groups, clip: () => clip, measure: () => (ui.measure ? Object.assign({ info: measureInfo(ui.measure) }, ui.measure) : null), display: () => disp, ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
+    tables: () => B.db.list(), groups: () => groups, storeGroups, clip: () => clip, measure: () => (ui.measure ? Object.assign({ info: measureInfo(ui.measure) }, ui.measure) : null), display: () => disp, ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
 })(window.BMF);
