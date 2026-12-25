@@ -12,7 +12,7 @@
   /* ---------- Export ---------- */
   function exportNative(S) {
     return {
-      format: 'battle-map-forge', version: 1, exportedAt: new Date().toISOString(),
+      format: 'battle-map-forge', version: 1, exportedAt: new Date().toISOString(), name: S.name,
       board: { cols: S.cols, rows: S.rows },
       map: { id: S.map.id, name: S.map.name, src: S.map.src || null },
       tokens: S.tokens.map(t => Object.assign({}, t)),
@@ -125,6 +125,7 @@
     return {
       kind, label, notes,
       scene: {
+        name: typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '',
         cols, rows, tokens, walls, tiles: design.tiles, props: design.props, assets: design.assets,
         map: raw.map, fog: !!raw.fog, initCurrent: cur, initAsc: !!raw.initAsc, notes: notesList, ended: !!raw.ended
       }
@@ -142,7 +143,7 @@
     return finish('native', 'Battle-Map-Forge', {
       cols: side(o.board.cols, 'column count'), rows: side(o.board.rows, 'row count'),
       tokens: o.tokens, walls: o.walls, map, fog: o.fog, initCurrent: init.current, initAsc: init.lowFirst, notes: o.notes, ended: o.ended,
-      design: { tiles: o.tiles, props: o.props, assets: o.assets }
+      design: { tiles: o.tiles, props: o.props, assets: o.assets }, name: o.name
     }, []);
   }
 

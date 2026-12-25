@@ -25,6 +25,10 @@
         <button id="btnContinue" class="btn big">Continue last table<small id="continueInfo"></small></button>
         <button id="btnDeleteSave" class="btn danger">Delete save</button>
       </div>
+      <div id="tableList" class="table-list" hidden>
+        <div class="lib-title">Saved tables</div>
+        <div id="tableRows"></div>
+      </div>
       <button id="btnHow" class="btn ghost">How it works</button>
     </div>
     <p class="fine">Everything stays on this device. Nothing is sent anywhere.</p>
@@ -100,6 +104,10 @@
 
       <div class="pane" data-pane="session">
         <h2>Session</h2>
+        <label class="field"><span>Table name</span>
+          <input id="tableName" type="text" maxlength="40" autocomplete="off">
+        </label>
+        <p class="sub">The start screen lists saved tables by this name.</p>
         <label class="field"><span>Display name</span>
           <input id="nameInput" type="text" maxlength="30" autocomplete="off">
         </label>
@@ -133,6 +141,20 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
       <div class="pane" data-pane="map">
         <h2>Map</h2>
         <div id="mapPicker" class="map-picker"></div>
+        <h3>Board size</h3>
+        <p id="boardNow" class="sub"></p>
+        <div class="pair">
+          <label class="field"><span>Columns</span><input id="boardCols" type="number" min="4" max="80" inputmode="numeric"></label>
+          <label class="field"><span>Rows</span><input id="boardRows" type="number" min="4" max="80" inputmode="numeric"></label>
+        </div>
+        <label class="field"><span>Add or remove cells at</span>
+          <select id="boardAnchor">
+            <option value="end">The right and bottom edges</option>
+            <option value="start">The left and top edges</option>
+            <option value="mid">All four edges evenly</option>
+          </select>
+        </label>
+        <div class="stack"><button id="btnBoardResize" class="btn">Resize board</button></div>
         <h3>Upload your own map</h3>
         <p class="sub">The image is centred and cropped to the board's proportions.</p>
         <button id="btnUpload" class="btn">Choose an image</button>
@@ -232,7 +254,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
     <h2 id="helpTitle">How it works</h2>
     <div class="help-body">
       <ul>
-        <li><b>The board.</b> The map is a grid of 22 columns and 17 rows. Columns are lettered A to V and rows are numbered 1 to 17.</li>
+        <li><b>The board.</b> The map starts as a grid of 22 columns and 17 rows. Columns are lettered from A and rows are numbered from 1. The Map tab resizes the board from 4 to 80 cells per side.</li>
         <li><b>Two ways to start.</b> A blank table opens an empty dungeon grid. The solo demo opens Meadow Clearing with five heroes placed.</li>
         <li><b>Add tokens.</b> In the Import tab, tap a library portrait to place that character. Paste custom characters, one per line, to add many at once.</li>
         <li><b>Move and resize.</b> Drag a token to move it. It snaps to the grid. Drag the handle at its bottom-right corner to resize it from 1 to 8 cells per side. Delete removes the token under the cursor.</li>
@@ -242,7 +264,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Fog of war.</b> Turn on "Enforce fog of war" in the Session tab, then press the eye button to preview Player View. Select one token to see only what that token sees.</li>
         <li><b>Initiative.</b> In the Initiative tab, add tokens, edit their rolls and press Next to advance the turn.</li>
         <li><b>Getting around.</b> Drag empty space to pan. Use the mouse wheel, the + and − keys or a two-finger pinch to zoom. Press F to fit the map.</li>
-        <li><b>Saving.</b> The table saves on this device as you play. Continue restores it after a reload.</li>
+        <li><b>Saving.</b> Every table saves on this device as you play. The start screen lists the saved tables, and Continue opens the latest one. Name a table in the Session tab.</li>
       </ul>
     </div>
     <div class="modal-actions"><button id="btnGotIt" class="btn gold">Got it</button></div>
@@ -261,6 +283,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
 <script src="js/maps.js"></script>
 <script src="js/kit.js"></script>
 <script src="js/io.js"></script>
+<script src="js/store.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

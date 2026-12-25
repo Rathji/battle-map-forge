@@ -64,6 +64,14 @@ code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .continue-row { display: flex; gap: 8px; align-items: stretch; }
 .continue-row .big { flex: 1; }
 .fine { color: var(--muted); font-size: 12px; margin: 18px 0 0; }
+.table-list { text-align: left; }
+.table-list .lib-title { margin-top: 4px; }
+#tableRows { display: flex; flex-direction: column; gap: 6px; max-height: 210px; overflow-y: auto; }
+.trow { display: flex; align-items: center; gap: 6px; background: var(--panel2); border: 1px solid var(--line); border-radius: 9px; padding: 6px 8px; }
+.tinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.tinfo b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tinfo span { font-size: 11.5px; color: var(--muted); }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 /* Table layout */
 .table { display: flex; flex-direction: column; }

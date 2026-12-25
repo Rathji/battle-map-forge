@@ -3,7 +3,7 @@
   'use strict';
   const U = B.util;
   const $ = id => document.getElementById(id);
-  const SAVE_KEY = 'bmf.table.v1', NAME_KEY = 'bmf.name';
+  const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
   const MAX_WALLS = B.io.MAX_WALLS;
   const HINTS = {
     move: 'Drag a token to move it. Drag its corner handle to resize it. Drag empty space to pan.',
@@ -34,32 +34,59 @@
   const phone = window.matchMedia('(max-width: 860px)');
 
   function blank() {
-    return { v: 1, cols: 22, rows: 17, tokens: [], walls: [], map: { id: 'dungeon', name: 'Dungeon', src: null }, fog: false, initCurrent: null, initAsc: false, notes: [], ended: false, log: [], tiles: {}, props: [], assets: [] };
+    return { v: 1, id: U.uid(), name: DEFAULT_NAME, cols: 22, rows: 17, tokens: [], walls: [], map: { id: 'dungeon', name: 'Dungeon', src: null }, fog: false, initCurrent: null, initAsc: false, notes: [], ended: false, log: [], tiles: {}, props: [], assets: [] };
   }
   const tok = id => (id && S ? S.tokens.find(t => t.id === id) : null) || null;
 
   /* ---------- Saving ---------- */
-  let saveTimer = 0, saveWarned = false;
+  let saveTimer = 0, saveWarned = false, saveChain = Promise.resolve(), tables = [], writing = 0;
+  /* A table nobody has touched is not worth a place in the saved list. */
+  const pristine = s => !s.tokens.length && !s.walls.length && !hasDesign(s) && !s.assets.length && !s.notes.length && s.map.id === 'dungeon' && !s.fog && !s.ended && s.cols === 22 && s.rows === 17 && s.name === DEFAULT_NAME;
+  const summary = s => ({ id: s.id, name: s.name, updated: Date.now(), tokens: s.tokens.length, cols: s.cols, rows: s.rows });
   function save() { if (!S) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 200); }
+  /* Writes run one after another, so an older copy never lands on top of a newer one. */
   function saveNow() {
     clearTimeout(saveTimer); saveTimer = 0;
-    if (!S) return;
-    try { store.set(SAVE_KEY, JSON.stringify(S)); saveWarned = false; }
-    catch (e) {
+    if (!S) return saveChain;
+    const s = S;
+    writing++;
+    saveChain = saveChain.then(() => pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(() => { saveWarned = false; store.del(PENDING_KEY); }, () => {
       if (!saveWarned) { saveWarned = true; toast('This device is out of storage, so the table was not saved. Export a scene file to keep it.', true); }
-    }
+    }).then(() => { writing--; });
+    return saveChain;
   }
-  function readSave() {
+  /* A page that is closing may not finish a database write. A copy in localStorage covers that, and the next visit moves it into the saved list. */
+  function saveOnLeave() {
+    if (!S || !(saveTimer || writing)) return;
+    try { if (!pristine(S)) store.set(PENDING_KEY, JSON.stringify(S)); } catch (e) { /* too large for localStorage: the database write still runs */ }
+    saveNow();
+  }
+  /* Turns stored data into a valid table, or null when it is not one. */
+  function normalise(o) {
     try {
-      const o = JSON.parse(store.get(SAVE_KEY));
       if (!o || !Array.isArray(o.tokens) || !Array.isArray(o.walls)) return null;
       const b = blank(), cols = U.int(o.cols, B.io.MIN_SIDE, B.io.MAX_SIDE, 22), rows = U.int(o.rows, B.io.MIN_SIDE, B.io.MAX_SIDE, 17);
       return Object.assign(b, o, {
+        id: typeof o.id === 'string' && /^[\w-]{1,40}$/.test(o.id) ? o.id : b.id,
+        name: (typeof o.name === 'string' && o.name.trim().slice(0, 40)) || DEFAULT_NAME,
         cols, rows, tokens: o.tokens.map(t => U.token(t, cols, rows)),
         map: o.map && o.map.id ? o.map : b.map,
         notes: Array.isArray(o.notes) ? o.notes : [], log: Array.isArray(o.log) ? o.log : []
       }, K.clean(o, cols, rows));
     } catch (e) { return null; }
+  }
+  /* Moves the single table of earlier versions into the saved list. */
+  async function migrate() {
+    for (const key of [SAVE_KEY, PENDING_KEY]) {
+      const old = store.get(key);
+      if (!old) continue;
+      let s = null;
+      try { s = normalise(JSON.parse(old)); } catch (e) { /* unreadable save */ }
+      try {
+        if (s && !pristine(s)) { if (key === SAVE_KEY && s.name === DEFAULT_NAME) s.name = 'My table'; await B.db.save(summary(s), s); }
+        store.del(key);
+      } catch (e) { /* the copy stays where it is */ }
+    }
   }
   function changed() { ver++; save(); requestRender(); }
 
@@ -1194,6 +1221,51 @@
     refreshBg(); changed(); renderMapPicker();
     log('Map changed'); toast('Map changed to ' + S.map.name);
   }
+  function renderBoard() {
+    if (document.activeElement !== $('boardCols')) $('boardCols').value = S.cols;
+    if (document.activeElement !== $('boardRows')) $('boardRows').value = S.rows;
+    $('boardNow').textContent = 'The board is ' + S.cols + ' × ' + S.rows + ' cells. Each side takes ' + B.io.MIN_SIDE + ' to ' + B.io.MAX_SIDE + ' cells.';
+  }
+  /* Keeps the part of a wall that lies on a cols x rows board, or returns null. */
+  function clipWall(w, cols, rows) {
+    const dx = w.x2 - w.x1, dy = w.y2 - w.y1;
+    let t0 = 0, t1 = 1;
+    for (const e of [[-dx, w.x1], [dx, cols - w.x1], [-dy, w.y1], [dy, rows - w.y1]]) {
+      if (e[0] === 0) { if (e[1] < 0) return null; continue; }
+      const r = e[1] / e[0];
+      if (e[0] < 0) { if (r > t1) return null; if (r > t0) t0 = r; } else { if (r < t0) return null; if (r < t1) t1 = r; }
+    }
+    const r3 = n => Math.round(n * 1000) / 1000, o = { id: w.id, x1: r3(w.x1 + t0 * dx), y1: r3(w.y1 + t0 * dy), x2: r3(w.x1 + t1 * dx), y2: r3(w.y1 + t1 * dy) };
+    return Math.abs(o.x1 - o.x2) < 1e-4 && Math.abs(o.y1 - o.y2) < 1e-4 ? null : o;
+  }
+  async function resizeBoard() {
+    if (!canEdit()) return;
+    const cols = U.int($('boardCols').value, B.io.MIN_SIDE, B.io.MAX_SIDE, S.cols), rows = U.int($('boardRows').value, B.io.MIN_SIDE, B.io.MAX_SIDE, S.rows);
+    $('boardCols').value = cols; $('boardRows').value = rows;
+    if (cols === S.cols && rows === S.rows) return toast('The board is already ' + cols + ' × ' + rows + ' cells.', true);
+    const a = $('boardAnchor').value, shift = d => a === 'end' ? 0 : a === 'start' ? d : Math.floor(d / 2), dx = shift(cols - S.cols), dy = shift(rows - S.rows);
+    const tiles = {};
+    for (const k of Object.keys(S.tiles)) {
+      const i = k.indexOf(','), x = +k.slice(0, i) + dx, y = +k.slice(i + 1) + dy;
+      if (x >= 0 && y >= 0 && x < cols && y < rows) tiles[x + ',' + y] = S.tiles[k];
+    }
+    const props = S.props.map(p => Object.assign({}, p, { x: p.x + dx, y: p.y + dy })).filter(p => p.x >= 0 && p.y >= 0 && p.x <= cols && p.y <= rows);
+    const walls = S.walls.map(w => clipWall({ id: w.id, x1: w.x1 + dx, y1: w.y1 + dy, x2: w.x2 + dx, y2: w.y2 + dy }, cols, rows)).filter(Boolean);
+    const lost = [[Object.keys(S.tiles).length - Object.keys(tiles).length, 'painted tile'], [S.props.length - props.length, 'object'], [S.walls.length - walls.length, 'wall']].filter(l => l[0] > 0).map(l => plural(l[0], l[1]));
+    const squeezed = S.tokens.filter(t => t.x + dx < 0 || t.y + dy < 0 || t.x + dx + t.w > cols || t.y + dy + t.h > rows).length;
+    if (lost.length || squeezed) {
+      const msg = 'A ' + cols + ' × ' + rows + ' board' + (lost.length ? ' removes ' + lost.join(', ') + ' that fall outside it' : '') + (squeezed ? (lost.length ? ' and' : '') + ' moves ' + plural(squeezed, 'token') + ' back inside the edge' : '') + '.';
+      if (!(await ask(msg, 'Resize board')) || !S) return;
+    }
+    cancelGesture();
+    S.tokens = S.tokens.map(t => U.token(Object.assign({}, t, { x: t.x + dx, y: t.y + dy }), cols, rows));
+    S.tiles = tiles; S.props = props; S.walls = walls; S.cols = cols; S.rows = rows;
+    undo = []; redo = []; tileDirty = true; rpos.clear(); fogKey = '';
+    if (!prop(ui.psel)) ui.psel = null;
+    ui.phover = null; ui.hoverWall = null;
+    fit(); changed(); renderBoard(); renderBuildState(); renderInit();
+    log('Board resized to ' + cols + ' × ' + rows + ' cells'); toast('Board is now ' + cols + ' × ' + rows + ' cells');
+  }
   function uploadMap(file) {
     if (!file || !canEdit()) return;
     if (!/^image\//.test(file.type)) { toast('That file is not an image. Choose a PNG, JPEG or WebP picture.', true); return; }
@@ -1253,6 +1325,7 @@
   function renderSession() {
     $('whoName').textContent = playerName;
     if (document.activeElement !== $('nameInput')) $('nameInput').value = playerName;
+    if (document.activeElement !== $('tableName')) $('tableName').value = S.name;
     $('fogToggle').checked = !!S.fog;
     $('btnEnd').hidden = S.ended; $('btnStart').hidden = !S.ended;
     const pill = $('statusPill');
@@ -1271,7 +1344,7 @@
     b.hidden = !text; b.textContent = text; b.classList.toggle('info', info);
     $('btnPV').setAttribute('aria-pressed', String(ui.pv));
   }
-  function renderAll() { renderSession(); renderMapPicker(); renderInit(); renderNotes(); renderLog(); renderBuildState(); }
+  function renderAll() { renderSession(); renderMapPicker(); renderBoard(); renderInit(); renderNotes(); renderLog(); renderBuildState(); }
 
   function setMode(m) {
     cancelGesture();
@@ -1404,7 +1477,7 @@
       }
     }
     if (!S) return;
-    S = Object.assign(blank(), sc, { log: S.log });
+    S = Object.assign(blank(), sc, { log: S.log, id: S.id, name: sc.name || S.name });
     rpos.clear(); ui.sel = null; ui.hover = null; ui.hoverWall = null; gesture = null; fogKey = '';
     resetDesign();
     ver++; refreshBg(); fit(); renderAll();
@@ -1415,15 +1488,31 @@
   }
 
   /* ---------- Lobby and table lifecycle ---------- */
-  function refreshLobby() {
-    const s = readSave();
+  const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+  async function refreshLobby() {
+    try { tables = await B.db.list(); } catch (e) { tables = []; }
+    const s = tables[0];
     $('continueRow').hidden = !s;
-    if (s) $('continueInfo').textContent = 'Holds ' + s.tokens.length + ' token' + (s.tokens.length === 1 ? '' : 's');
+    if (s) $('continueInfo').textContent = 'Holds ' + plural(s.tokens || 0, 'token') + ' · ' + s.name;
+    $('tableList').hidden = tables.length < 2;
+    $('tableRows').innerHTML = tables.map(t => '<div class="trow" data-id="' + U.esc(t.id) + '"><div class="tinfo"><b>' + U.esc(t.name || DEFAULT_NAME) + '</b><span>' +
+      (t.cols || 22) + ' × ' + (t.rows || 17) + ', ' + plural(t.tokens || 0, 'token') + ', saved ' + new Date(t.updated || 0).toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + hhmm(t.updated || 0) +
+      '</span></div><button class="btn sm" data-open>Open</button><button class="btn danger sm" data-del>Delete</button></div>').join('');
     return s;
+  }
+  async function openTable(id) {
+    const s = normalise(await B.db.load(id).catch(() => null));
+    if (s) start(s, 'Table continued'); else refreshLobby();
+  }
+  async function deleteTable(id) {
+    const t = tables.find(x => x.id === id);
+    if (!t || !(await ask('Delete "' + t.name + '" from this device? This cannot be undone.', 'Delete save'))) return;
+    await B.db.remove(id).catch(() => { /* storage unavailable */ });
+    refreshLobby();
   }
   function demo() {
     const s = blank();
-    s.map = { id: 'meadow', name: B.maps.name('meadow'), src: null };
+    s.map = { id: 'meadow', name: B.maps.name('meadow'), src: null }; s.name = 'Solo demo';
     [['fighter_m', 4, 9], ['ranger_f', 8, 4], ['cleric_m', 11, 8], ['barb_f', 15, 5], ['wizard_m', 17, 11]].forEach(d => {
       const it = B.libItem(d[0]);
       s.tokens.push(U.token({ name: it.name, color: it.color, img: 'lib:' + d[0], hp: it.hp, vision: it.vision, x: d[1], y: d[2] }, s.cols, s.rows));
@@ -1441,17 +1530,15 @@
     if (entry) log(entry);
     saveNow();
   }
-  function toLobby() {
-    saveNow(); active = false; S = null;
+  async function toLobby() {
+    const done = saveNow();
+    active = false; S = null;
     $('table').hidden = true; $('lobby').hidden = false;
-    refreshLobby();
+    await done; refreshLobby();
   }
   async function startFresh(make, entry) {
-    const s = readSave();
-    if (s && (s.tokens.length || s.walls.length || hasDesign(s))) {
-      const ok = await ask('A saved table with ' + s.tokens.length + ' token' + (s.tokens.length === 1 ? '' : 's') + ' exists. Starting a new table replaces it.', 'Replace it');
-      if (!ok) return;
-    }
+    await refreshLobby();
+    if (tables.length >= MAX_TABLES) { await ask('This device already holds ' + MAX_TABLES + ' saved tables. Delete one from the saved list to start another.', 'OK'); return; }
     start(make(), entry);
   }
   function wipe(entry, done) {
@@ -1463,8 +1550,13 @@
   /* ---------- Wiring ---------- */
   $('btnNew').onclick = () => startFresh(blank, 'New blank table started');
   $('btnDemo').onclick = () => startFresh(demo, 'Solo demo loaded with five heroes on Meadow Clearing');
-  $('btnContinue').onclick = () => { const s = readSave(); if (s) start(s, 'Table continued'); else refreshLobby(); };
-  $('btnDeleteSave').onclick = async () => { if (await ask('Delete the saved table from this device? This cannot be undone.', 'Delete save')) { store.del(SAVE_KEY); refreshLobby(); } };
+  $('btnContinue').onclick = () => { if (tables[0]) openTable(tables[0].id); };
+  $('btnDeleteSave').onclick = () => { if (tables[0]) deleteTable(tables[0].id); };
+  $('tableRows').onclick = e => {
+    const row = e.target.closest('.trow'), b = e.target.closest('button');
+    if (!row || !b) return;
+    if (b.hasAttribute('data-del')) deleteTable(row.dataset.id); else openTable(row.dataset.id);
+  };
   $('btnHow').onclick = openHelp; $('btnHelp').onclick = openHelp; $('btnGotIt').onclick = closeHelp;
   $('btnConfirmYes').onclick = () => confirmDone && confirmDone(true);
   $('btnConfirmNo').onclick = () => confirmDone && confirmDone(false);
@@ -1507,6 +1599,8 @@
     $('whoName').textContent = playerName;
   };
   $('nameInput').onblur = e => { e.target.value = playerName; };
+  $('tableName').oninput = e => { S.name = e.target.value.trim().slice(0, 40) || DEFAULT_NAME; save(); };
+  $('tableName').onblur = e => { e.target.value = S.name; };
   $('fogToggle').onchange = e => {
     S.fog = e.target.checked; changed(); updateBanner();
     log('Fog of war turned ' + (S.fog ? 'on' : 'off'));
@@ -1524,6 +1618,7 @@
   $('mapPicker').onclick = e => { const b = e.target.closest('.map-opt'); if (b) setMap(b.dataset.map); };
   $('btnUpload').onclick = () => { if (canEdit()) $('fileMap').click(); };
   $('fileMap').onchange = e => { uploadMap(e.target.files[0]); e.target.value = ''; };
+  $('btnBoardResize').onclick = resizeBoard;
   $('btnExport').onclick = exportScene;
   $('btnPng').onclick = exportPng;
   $('btnArt').onclick = exportArt;
@@ -1594,15 +1689,15 @@
 
   if (window.ResizeObserver) new ResizeObserver(resize).observe(wrap);
   window.addEventListener('resize', resize);
-  window.addEventListener('pagehide', saveNow);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+  window.addEventListener('pagehide', saveOnLeave);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveOnLeave(); });
 
   renderLibrary();
   setTab('notes');
-  refreshLobby();
+  migrate().then(refreshLobby);
   openHelp();
 
   /* Read-only hooks for checking the app from the console. */
   B.debug = { state: () => S, view: () => view, visible: () => (S ? computeVisible(tok(ui.sel) ? [tok(ui.sel)] : S.tokens) : null), importText: t => importScene(new File([t], 'scene.json')), addCustomText: t => { $('customBox').value = t; addCustom(); },
-    ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
+    tables: () => B.db.list(), ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
 })(window.BMF);
