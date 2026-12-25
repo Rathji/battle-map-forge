@@ -57,14 +57,14 @@
     if (!S || DISPLAY) return saveChain;
     const s = S;
     writing++;
-    saveChain = saveChain.then(() => stale ? null : pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(() => { saveWarned = false; store.del(PENDING_KEY); }, e => {
+    saveChain = saveChain.then(() => stale ? null : pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(() => { saveWarned = false; if (leftCopy === s.id) { leftCopy = null; store.del(PENDING_KEY); store.del(PENDING_REV); } }, e => {
       if (e && e.code === 'conflict') { if (!stale) { stale = true; conflict(s); } return; }
       if (!saveWarned) { saveWarned = true; toast(B.net.on ? 'The server did not save the table. Export a scene file to keep it.' : 'This device is out of storage, so the table was not saved. Export a scene file to keep it.', true); }
     }).then(() => { writing--; });
     return saveChain;
   }
   /* The server refused a save because another device saved this table after this one opened it. The dungeon master picks which copy stays. */
-  let stale = false;
+  let stale = false, leftCopy = null, heldCopy = false; // leftCopy: the table whose leave-time copy this page wrote. heldCopy: an older copy is still waiting
   const HERE = B.net.on ? 'The server' : 'This device', WHERE = B.net.on ? 'on the server' : 'on this device';
   async function conflict(s) {
     const keep = await ask('"' + s.name + '" was saved from another device after this one opened it. Keep the copy on this device and replace the other one?', 'Keep this copy');
@@ -76,7 +76,8 @@
   /* A page that is closing may not finish a database write. A copy in localStorage covers that, and the next visit moves it into the saved list. */
   function saveOnLeave() {
     if (!S || stale || !(saveTimer || writing)) return;
-    try { if (!pristine(S)) { store.set(PENDING_KEY, JSON.stringify(S)); store.set(PENDING_REV, String(B.db.rev(S.id))); } } catch (e) { /* too large for localStorage: the database write still runs */ }
+    /* An earlier copy that could not be stored yet keeps its place. The next visit tries it again. */
+    try { if (!pristine(S) && !heldCopy) { store.set(PENDING_KEY, JSON.stringify(S)); store.set(PENDING_REV, String(B.db.rev(S.id))); leftCopy = S.id; } } catch (e) { /* too large for localStorage: the database write still runs */ }
     saveNow();
   }
   /* Turns stored data into a valid table, or null when it is not one. */
@@ -109,12 +110,13 @@
             if (e.code !== 'conflict') throw e;
             /* The server moved on. When it already holds these exact edits the copy is spent. Otherwise it becomes a table of its own, so neither side is lost. */
             const cur = await B.db.load(s.id);
-            if (JSON.stringify(cur) !== old) { s.id = U.uid(); s.name = (s.name + ' (recovered)').slice(0, 40); await B.db.add(summary(s), s); }
+            if (JSON.stringify(cur) !== old) { s.id = U.uid(); s.name = s.name.slice(0, 28) + ' (recovered)'; await B.db.add(summary(s), s); }
           }
         }
         store.del(key); if (key === PENDING_KEY) store.del(PENDING_REV);
       } catch (e) { /* the copy stays where it is */ }
     }
+    heldCopy = store.get(PENDING_KEY) !== null;
   }
   function changed() { ver++; save(); requestRender(); queueDisplay(); }
 

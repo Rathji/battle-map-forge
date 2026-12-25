@@ -129,6 +129,10 @@ try {
   /* A proxy passes its own host name through. A new password ends the old display addresses. */
   const proxied = await serve({ BMF_PASSWORD: secret, BMF_ALLOW_HOST: 'map.example.org' });
   ok('an allowed host name is accepted', (await rawGet(proxied.port, '/api/info', 'map.example.org')) === 200 && (await rawGet(proxied.port, '/api/info', 'other.example.org')) === 403);
+  for (let i = 0; i < 15; i++) await call(proxied.url, 'api/login', { method: 'POST', body: 'password=x', type: 'text/plain' });
+  r = await call(proxied.url, 'api/login', { method: 'POST', body: { password: secret } });
+  ok('plain-text posts do not use up tries', r.status === 200);
+  ok('a proxied server offers the display address', (await call(proxied.url, 'api/info', { token: r.body.token })).body.local === false);
   const changed = await create(options(['--port', '0', '--data', proxied.data], { BMF_PASSWORD: secret + 'x' }));
   ok('display key changes with the password', changed.displayKey.length === 24 && changed.displayKey !== proxied.key);
 

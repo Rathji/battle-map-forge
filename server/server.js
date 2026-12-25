@@ -97,10 +97,12 @@ async function create(o) {
     const parts = url.pathname.split('/').slice(2), m = req.method, ip = req.socket.remoteAddress || '';
     if (parts[0] === 'info' && m === 'GET') {
       const ok = authed(req);
-      return send(res, 200, Object.assign({ app: 'bmf', api: 1, password: !!o.password, authed: ok }, ok ? { displayKey, local, addresses: lanAddresses(), port: server.address().port } : {}));
+      return send(res, 200, Object.assign({ app: 'bmf', api: 1, password: !!o.password, authed: ok }, ok ? { displayKey, local: local && !o.allow.length, addresses: lanAddresses(), port: server.address().port } : {}));
     }
     if (parts[0] === 'login' && m === 'POST') {
       if (blocked(ip)) return send(res, 429, { error: 'Too many wrong passwords. Wait 5 minutes.' });
+      /* A page on another site can post plain text here without asking first. That is refused before it counts, so it cannot lock anyone out. */
+      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'send JSON' });
       failed(ip); // counted before the body is read, so guesses sent side by side cannot slip past the limit
       const body = await readBody(req, 4096);
       if (!o.password || !same(sha(String(body && body.password || '')), sha(o.password))) return send(res, 401, { error: 'Wrong password.' });
