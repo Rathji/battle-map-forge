@@ -19,6 +19,9 @@ desktop.ini
 .claude/worktrees/
 .claude/settings.local.json
 
+# Test screenshots
+.shots/
+
 # Logs and scratch
 *.log
 _scratch/

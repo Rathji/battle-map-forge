@@ -6,16 +6,21 @@ Offline battle map for one dungeon master: tokens, walls, doors, fog of war, map
 |---|---|
 | Stack | Plain HTML, CSS and JavaScript. No build step and no dependencies. |
 | Created | 2026-12-25, split from a larger tools repository |
+| Live page | https://rathji.github.io/battle-map-forge/ (GitHub Pages, `main`, repository root) |
 
 ## Current state
 
-Working app. Saved tables, board resize, measure mode, player display, doors, sight-blocking objects, undo, multi-select with saved groups, and offline install are all in. Update this section at the end of each session.
+Working app, public, and published on GitHub Pages. Saved tables, board resize, measure mode, player display, doors, sight-blocking objects, undo, multi-select with saved groups, and offline install are all in. Every push to `main` republishes the live page, including everything under `tests/` and `docs/`. Update this section at the end of each session.
+
+Known gap: on the player display, fog uses every token's sight, so a monster token reveals its surroundings.
 
 ## Build and test
 
 Nothing to build. Open `index.html`, or serve the folder with `python -m http.server 8765` to exercise the service worker and install.
 
-The app has no test suite in this repo yet. Check a change by hand on a desktop window and a phone-sized window.
+Run every browser check with `node tests/run.mjs`. It needs Node 22 or later and Chrome. It serves the repository on port 8799, drives headless Chrome through six suites and prints one total. The count on 2026-12-25 was 348 passed, 0 failed. Run one suite with `node tests/run.mjs doors-undo`. Set `CHROME_PATH` when Chrome is not in its default Windows folder, and `BMF_PORT` to change the port.
+
+Add checks to the suite that covers the area, or add a suite and list it in `tests/run.mjs`.
 
 ## Product rules
 
@@ -23,6 +28,8 @@ The app has no test suite in this repo yet. Check a change by hand on a desktop 
 - The app sends nothing anywhere. The service worker fetches only the app's own files.
 - No sound or music.
 - It must keep working from `file://` with no server.
+- The repository is public. Keep names, email addresses, local paths and keys out of every file and commit message.
+- `sw.js` lists the app's files in `FILES`. Add a new app file there, and raise `CACHE` when a stored copy must be dropped.
 
 ## Working rules
 
