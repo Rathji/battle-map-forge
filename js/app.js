@@ -104,7 +104,7 @@
   async function migrate() {
     let left = [];
     try { left = Object.keys(localStorage).filter(k => k.indexOf(LEFT) === 0); } catch (e) { /* storage unavailable */ }
-    const now = left.length ? await B.db.list().catch(() => []) : [];
+    const now = left.length ? await B.db.list().catch(() => []) : [], stored = new Set(); // stored: tables a copy went into during this pass
     for (const key of [SAVE_KEY, PENDING_KEY].concat(left)) {
       const old = store.get(key), revKey = key.indexOf(LEFT) === 0 ? LEFT_REV + key.slice(LEFT.length) : null;
       if (!old) continue;
@@ -118,8 +118,10 @@
           if (key !== SAVE_KEY) B.db.setRev(s.id, made.rev); // the revision this copy was made from, when it is known
           try {
             /* A table saved after the copy was made is newer than the copy, in the browser's own store as well as on a server. */
-            if (revKey && now.some(m => m.id === s.id && (m.updated || 0) > U.num(made.at, 0))) throw Object.assign(new Error('the saved table is newer'), { code: 'conflict' });
+            /* Two copies of one table can wait at once. The first is stored and the second becomes a table of its own. */
+            if (revKey && (stored.has(s.id) || now.some(m => m.id === s.id && (m.updated || 0) > U.num(made.at, 0)))) throw Object.assign(new Error('the saved table is newer'), { code: 'conflict' });
             await B.db.save(summary(s), s);
+            stored.add(s.id);
           } catch (e) {
             if (e.code !== 'conflict') throw e;
             /* The saved table moved on. When it already holds these exact edits the copy is spent. Otherwise it becomes a table of its own, so neither side is lost. */
