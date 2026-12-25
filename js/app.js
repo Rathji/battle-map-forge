@@ -6,12 +6,13 @@
   const SAVE_KEY = 'bmf.table.v1', PENDING_KEY = 'bmf.pending', NAME_KEY = 'bmf.name', DEFAULT_NAME = 'Untitled table', MAX_TABLES = 40;
   const MAX_WALLS = B.io.MAX_WALLS;
   const DISPLAY = /[?&]display=1(&|$)/.test(location.search); // this window is the player display
+  const BLOCKERS = { pillar: 1, statue: 1, rock: 1, tree: 1, pine: 1 }; // objects that block sight when first placed
   const FEET = 5, SHAPES = ['ruler', 'circle', 'cone', 'line', 'cube'];
   const HINTS = {
     measure: 'Drag on the map to measure. Each cell is 5 feet. A click clears the measurement.',
     move: 'Drag a token to move it. Drag its corner handle to resize it. Drag empty space to pan.',
-    walls: 'Drag from one grid corner to another to draw a wall.',
-    erase: 'Click a wall to delete it.'
+    walls: 'Drag from one grid corner to another to draw a wall or a door. In Move mode, click a door to open or close it.',
+    erase: 'Click a wall or a door to delete it.'
   };
 
   const store = {
@@ -24,7 +25,7 @@
   let active = false;      // true while the table screen is showing
   let ver = 0;             // bumped on every table change; caches key off it
   let playerName = (store.get(NAME_KEY) || '').trim() || 'Dungeon Master';
-  const ui = { mode: 'move', sel: null, hover: null, hoverWall: null, pv: false, tab: 'notes', psel: null, phover: null, measure: null, shape: 'ruler',
+  const ui = { mode: 'move', sel: null, hover: null, hoverWall: null, pv: false, tab: 'notes', psel: null, phover: null, measure: null, shape: 'ruler', wallKind: 'wall',
     build: { tool: 'select', key: null, several: false, snap: true, keep: true, size: 1 } };
   const K = B.kit;
   const view = { x: 0, y: 0, z: 32 };
@@ -473,7 +474,7 @@
     p.x = U.clamp(p.x, 0, S.cols); p.y = U.clamp(p.y, 0, S.rows);
   }
 
-  const designSnap = () => JSON.stringify({ tiles: S.tiles, props: S.props });
+  const designSnap = () => JSON.stringify({ tiles: S.tiles, props: S.props, tokens: S.tokens, walls: S.walls, initCurrent: S.initCurrent });
   function pushUndo() { undo.push(designSnap()); if (undo.length > 60) undo.shift(); redo = []; }
   function designChanged() { tileDirty = true; changed(); renderBuildState(); }
   function stepHistory(from, to) {
@@ -481,10 +482,13 @@
     cancelGesture();
     to.push(designSnap());
     const o = JSON.parse(from.pop());
-    S.tiles = o.tiles; S.props = o.props;
+    S.tiles = o.tiles; S.props = o.props; S.tokens = o.tokens; S.walls = o.walls; S.initCurrent = o.initCurrent;
     if (!prop(ui.psel)) ui.psel = null;
-    ui.phover = null;
-    designChanged();
+    if (!tok(ui.sel)) ui.sel = null;
+    ui.phover = null; ui.hover = null; ui.hoverWall = null;
+    for (const id of [...rpos.keys()]) if (!tok(id)) rpos.delete(id);
+    designChanged(); renderInit(); updateBanner();
+    toast(to === redo ? 'Undone' : 'Redone');
   }
   function resetDesign() {
     undo = []; redo = []; tileDirty = true; tileLayer = null; ui.psel = null; ui.phover = null;
@@ -518,7 +522,7 @@
     if (!d) return;
     if (S.props.length >= K.MAX_PROPS) { toast('The map already holds ' + K.MAX_PROPS + ' objects. Remove one to place another.', true); return; }
     pushUndo();
-    const p = { id: U.uid(), k, x: w.x, y: w.y, w: d.w, h: d.h, r: 0, fx: false };
+    const p = { id: U.uid(), k, x: w.x, y: w.y, w: d.w, h: d.h, r: 0, fx: false, b: !!BLOCKERS[k] };
     snapCentre(p); S.props.push(p); ui.psel = p.id;
     if (!ui.build.several) setTool('select');
     designChanged(); log('You placed ' + d.name + ' on the map');
@@ -529,6 +533,7 @@
     pushUndo();
     if (act === 'rotl' || act === 'rotr') p.r = ((p.r + (act === 'rotr' ? 45 : -45)) % 360 + 360) % 360;
     else if (act === 'flip') p.fx = !p.fx;
+    else if (act === 'block') p.b = !p.b;
     else if (act === 'front' || act === 'back') { S.props = S.props.filter(x => x !== p); if (act === 'front') S.props.push(p); else S.props.unshift(p); }
     else if (act === 'dup') {
       if (S.props.length >= K.MAX_PROPS) { undo.pop(); toast('The map already holds ' + K.MAX_PROPS + ' objects.', true); return; }
@@ -624,9 +629,10 @@
     const b = ui.build, p = prop(ui.psel);
     $('btnToolSelect').classList.toggle('on', b.tool === 'select');
     $('btnToolErase').classList.toggle('on', b.tool === 'erase');
-    $('btnUndo').disabled = !undo.length; $('btnRedo').disabled = !redo.length;
+    $('btnUndo').disabled = $('btnUndoTop').disabled = !undo.length; $('btnRedo').disabled = $('btnRedoTop').disabled = !redo.length;
+    $('optBlock').checked = !!(p && p.b); $('optBlock').disabled = !p;
     $('buildNow').textContent = ui.mode === 'build' ? buildHint() : 'Pick a tile or an object to start building.';
-    $('propName').textContent = p ? propName(p) + ', ' + (Math.round(p.w * 100) / 100) + ' × ' + (Math.round(p.h * 100) / 100) + ' cells, turned ' + p.r + '°' : 'No object selected. Use Select, then click an object on the map.';
+    $('propName').textContent = p ? propName(p) + (p.b ? ' (blocks sight), ' : ', ') + (Math.round(p.w * 100) / 100) + ' × ' + (Math.round(p.h * 100) / 100) + ' cells, turned ' + p.r + '°' : 'No object selected. Use Select, then click an object on the map.';
     for (const btn of $('propActions').children) btn.disabled = !p;
     document.querySelectorAll('.pal-item').forEach(el => el.classList.toggle('on', ui.mode === 'build' && el.dataset.tool === b.tool && el.dataset.key === b.key));
     if (ui.mode === 'build') $('modeHint').textContent = buildHint();
@@ -654,7 +660,13 @@
   function computeVisible(viewers) {
     const C = S.cols, R = S.rows, vis = new Uint8Array(C * R), occ = new Int32Array(C * R).fill(-1);
     S.tokens.forEach((t, i) => { for (let y = t.y; y < t.y + t.h; y++) for (let x = t.x; x < t.x + t.w; x++) occ[y * C + x] = i; });
-    const walls = S.walls, n = walls.length;
+    const walls = S.walls.filter(w => !(w.door && w.open));
+    for (const p of S.props) { // an object that blocks sight acts as its two diagonals, so its own cells stay visible from the near side
+      if (!p.b) continue;
+      const a = toWorld(p, -p.w / 2, -p.h / 2), b = toWorld(p, p.w / 2, p.h / 2), c = toWorld(p, p.w / 2, -p.h / 2), d = toWorld(p, -p.w / 2, p.h / 2);
+      walls.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y }, { x1: c.x, y1: c.y, x2: d.x, y2: d.y });
+    }
+    const n = walls.length;
     const blocked = (ax, ay, bx, by, self, target) => {
       const minX = Math.min(ax, bx), maxX = Math.max(ax, bx), minY = Math.min(ay, by), maxY = Math.max(ay, by);
       const rx = bx - ax, ry = by - ay;
@@ -777,10 +789,18 @@
   function drawWalls(c, z) {
     if (!S.walls.length) return;
     const lw = Math.max(2.5, z * 0.14);
-    const path = (dx, dy) => { c.beginPath(); for (const w of S.walls) { c.moveTo(w.x1 * z + dx, w.y1 * z + dy); c.lineTo(w.x2 * z + dx, w.y2 * z + dy); } c.stroke(); };
+    const path = (dx, dy, pick) => { c.beginPath(); for (const w of S.walls) if (pick(w)) { c.moveTo(w.x1 * z + dx, w.y1 * z + dy); c.lineTo(w.x2 * z + dx, w.y2 * z + dy); } c.stroke(); };
+    const solid = w => !w.door, shut = w => w.door && !w.open, open = w => w.door && w.open;
     c.lineCap = 'round'; c.lineWidth = lw;
-    c.strokeStyle = 'rgba(0,0,0,.42)'; path(lw * 0.3, lw * 0.45);
-    c.strokeStyle = '#3b2413'; path(0, 0);
+    c.strokeStyle = 'rgba(0,0,0,.42)'; path(lw * 0.3, lw * 0.45, w => !open(w));
+    c.strokeStyle = '#3b2413'; path(0, 0, solid);
+    if (S.walls.some(w => w.door)) {
+      c.strokeStyle = '#1b1305'; c.lineWidth = lw * 1.5; path(0, 0, shut);
+      c.strokeStyle = '#e2b13c'; c.lineWidth = lw * 0.8; path(0, 0, shut);
+      c.setLineDash([lw * 1.1, lw * 1.9]); c.strokeStyle = 'rgba(226,177,60,.85)'; path(0, 0, open); c.setLineDash([]);
+      c.fillStyle = '#e2b13c'; c.strokeStyle = '#1b1305'; c.lineWidth = 1;
+      for (const w of S.walls) if (w.door) for (const q of [[w.x1, w.y1], [w.x2, w.y2]]) { c.beginPath(); c.arc(q[0] * z, q[1] * z, lw * 0.75, 0, Math.PI * 2); c.fill(); c.stroke(); }
+    }
     c.lineCap = 'butt';
   }
   function drawToken(c, z, t, px, py, alpha) {
@@ -907,7 +927,7 @@
       }
     }
     if (g && g.type === 'wall') {
-      c.strokeStyle = '#f0d98a'; c.lineWidth = Math.max(2.5, z * 0.1); c.setLineDash([8, 6]); c.lineCap = 'round';
+      c.strokeStyle = g.door ? '#e2b13c' : '#f0d98a'; c.lineWidth = Math.max(2.5, z * 0.1); c.setLineDash([8, 6]); c.lineCap = 'round';
       c.beginPath(); c.moveTo(g.x1 * z, g.y1 * z); c.lineTo(g.x2 * z, g.y2 * z); c.stroke(); c.setLineDash([]); c.lineCap = 'butt';
       c.fillStyle = '#f0d98a';
       for (const q of [[g.x1, g.y1], [g.x2, g.y2]]) { c.beginPath(); c.arc(q[0] * z, q[1] * z, Math.max(3, z * 0.09), 0, Math.PI * 2); c.fill(); }
@@ -975,6 +995,12 @@
     }
     return best;
   }
+  function doorAt(w) { const d = S.walls.some(x => x.door) ? hitWall(w) : null; return d && d.door ? d : null; }
+  function toggleDoor(id) {
+    const d = S.walls.find(w => w.id === id);
+    if (!d || !d.door || !canEdit()) return;
+    d.open = !d.open; changed(); log('You ' + (d.open ? 'opened' : 'closed') + ' a door');
+  }
   const corner = w => ({ x: U.clamp(Math.round(w.x), 0, S.cols), y: U.clamp(Math.round(w.y), 0, S.rows) });
 
   /* ---------- Pointer input ---------- */
@@ -988,7 +1014,7 @@
       return setCursor(ui.phover ? 'grab' : 'default');
     }
     if (!S.ended && hitHandle(w, false)) return setCursor('nwse-resize');
-    setCursor(ui.hover ? 'grab' : 'default');
+    setCursor(ui.hover ? 'grab' : doorAt(w) ? 'pointer' : 'default');
   }
   function select(id) {
     if (ui.sel === id) return;
@@ -1036,6 +1062,8 @@
         return;
       }
       select(null); pan(e, p);
+      const d = doorAt(w);
+      if (d) { gesture.door = d.id; gesture.sx = p.x; gesture.sy = p.y; }
     } else if (ui.mode === 'build') {
       const b = ui.build;
       if (b.tool === 'select') {
@@ -1061,14 +1089,14 @@
     } else if (ui.mode === 'walls') {
       if (!canEdit()) return pan(e, p);
       const c = corner(w);
-      gesture = { type: 'wall', id: e.pointerId, x1: c.x, y1: c.y, x2: c.x, y2: c.y };
+      gesture = { type: 'wall', id: e.pointerId, x1: c.x, y1: c.y, x2: c.x, y2: c.y, door: ui.wallKind === 'door' };
       requestRender();
     } else {
       const wl = hitWall(w);
       if (!wl) return pan(e, p);
       if (!canEdit()) return;
-      S.walls = S.walls.filter(x => x !== wl); ui.hoverWall = null;
-      changed(); log('You erased a wall');
+      pushUndo(); S.walls = S.walls.filter(x => x !== wl); ui.hoverWall = null;
+      designChanged(); log('You erased a ' + (wl.door ? 'door' : 'wall'));
     }
   });
 
@@ -1169,20 +1197,29 @@
     const cancelled = e.type === 'pointercancel';
     if (endDesign(g, cancelled)) { /* a build gesture, already finished */ }
     else if (g.type === 'measure') { if (!g.moved && !cancelled) setMeasure(null); }
+    else if (g.type === 'pan') { const q = sp(e); if (g.door && !cancelled && Math.hypot(q.x - g.sx, q.y - g.sy) < 5) toggleDoor(g.door); }
     else if (g.type === 'drag' && g.moved && !cancelled) {
       const t = tok(g.tok);
       if (t) {
         const nx = U.clamp(Math.round(g.fx), 0, S.cols - t.w), ny = U.clamp(Math.round(g.fy), 0, S.rows - t.h);
         rpos.set(t.id, { x: g.fx, y: g.fy });
-        if (nx !== t.x || ny !== t.y) { t.x = nx; t.y = ny; changed(); log('You moved ' + t.name + ' to ' + colName(nx) + (ny + 1)); }
+        if (nx !== t.x || ny !== t.y) { pushUndo(); t.x = nx; t.y = ny; designChanged(); log('You moved ' + t.name + ' to ' + colName(nx) + (ny + 1)); }
       }
     } else if (g.type === 'resize') {
       const t = tok(g.tok);
       if (t && cancelled) { t.w = g.w0; t.h = g.h0; ver++; }
-      else if (t && (t.w !== g.w0 || t.h !== g.h0)) { changed(); log('You resized ' + t.name + ' to ' + t.w + ' × ' + t.h); renderInit(); }
+      else if (t && (t.w !== g.w0 || t.h !== g.h0)) {
+        const nw = t.w, nh = t.h;
+        t.w = g.w0; t.h = g.h0; pushUndo(); t.w = nw; t.h = nh; // the undo step holds the size before the drag
+        designChanged(); log('You resized ' + t.name + ' to ' + t.w + ' × ' + t.h); renderInit();
+      }
     } else if (g.type === 'wall' && !cancelled && (g.x1 !== g.x2 || g.y1 !== g.y2)) {
       if (S.walls.length >= MAX_WALLS) toast('The table already holds ' + MAX_WALLS + ' walls. Erase one to draw another.', true);
-      else { S.walls.push({ id: U.uid(), x1: g.x1, y1: g.y1, x2: g.x2, y2: g.y2 }); changed(); log('You drew a wall'); }
+      else {
+        pushUndo();
+        S.walls.push(g.door ? { id: U.uid(), x1: g.x1, y1: g.y1, x2: g.x2, y2: g.y2, door: true, open: false } : { id: U.uid(), x1: g.x1, y1: g.y1, x2: g.x2, y2: g.y2 });
+        designChanged(); log(g.door ? 'You drew a door' : 'You drew a wall');
+      }
     }
     if (e.pointerType === 'mouse') idleCursor(wp(sp(e))); else setCursor('default');
     requestRender();
@@ -1248,13 +1285,14 @@
   function removeToken(id) {
     const t = tok(id);
     if (!t || !canEdit()) return;
+    pushUndo();
     if (t.inInit) dropFromInit(t);
     S.tokens = S.tokens.filter(x => x !== t);
     rpos.delete(id);
     if (ui.sel === id) ui.sel = null;
     if (ui.hover === id) ui.hover = null;
     if (gesture && gesture.tok === id) gesture = null;
-    changed(); log('You removed ' + t.name); renderInit(); updateBanner();
+    designChanged(); log('You removed ' + t.name); renderInit(); updateBanner();
   }
   /* Finds free cells for new tokens, nearest the middle of the current view first. */
   function placer() {
@@ -1282,12 +1320,13 @@
   /* specs: token-like objects. A spec without a valid x and y lands on a free cell. */
   function addTokens(specs) {
     const pl = placer(), added = [];
+    if (specs.length) pushUndo();
     for (const s of specs) {
       const t = U.token(Object.assign({}, s, { id: '' }), S.cols, S.rows);
       if (!Number.isFinite(U.num(s.x, NaN)) || !Number.isFinite(U.num(s.y, NaN))) { const p = pl.find(t.w, t.h); t.x = p.x; t.y = p.y; }
       pl.mark(t); S.tokens.push(t); added.push(t);
     }
-    if (added.length) { changed(); renderInit(); }
+    if (added.length) { designChanged(); renderInit(); }
     return added;
   }
   function addFromLibrary(key) {
@@ -1382,7 +1421,8 @@
       const r = e[1] / e[0];
       if (e[0] < 0) { if (r > t1) return null; if (r > t0) t0 = r; } else { if (r < t0) return null; if (r < t1) t1 = r; }
     }
-    const r3 = n => Math.round(n * 1000) / 1000, o = { id: w.id, x1: r3(w.x1 + t0 * dx), y1: r3(w.y1 + t0 * dy), x2: r3(w.x1 + t1 * dx), y2: r3(w.y1 + t1 * dy) };
+    const r3 = n => Math.round(n * 1000) / 1000, o = { id: w.id, door: w.door, open: w.open, x1: r3(w.x1 + t0 * dx), y1: r3(w.y1 + t0 * dy), x2: r3(w.x1 + t1 * dx), y2: r3(w.y1 + t1 * dy) };
+    if (!o.door) { delete o.door; delete o.open; }
     return Math.abs(o.x1 - o.x2) < 1e-4 && Math.abs(o.y1 - o.y2) < 1e-4 ? null : o;
   }
   async function resizeBoard() {
@@ -1397,7 +1437,7 @@
       if (x >= 0 && y >= 0 && x < cols && y < rows) tiles[x + ',' + y] = S.tiles[k];
     }
     const props = S.props.map(p => Object.assign({}, p, { x: p.x + dx, y: p.y + dy })).filter(p => p.x >= 0 && p.y >= 0 && p.x <= cols && p.y <= rows);
-    const walls = S.walls.map(w => clipWall({ id: w.id, x1: w.x1 + dx, y1: w.y1 + dy, x2: w.x2 + dx, y2: w.y2 + dy }, cols, rows)).filter(Boolean);
+    const walls = S.walls.map(w => clipWall({ id: w.id, door: w.door, open: w.open, x1: w.x1 + dx, y1: w.y1 + dy, x2: w.x2 + dx, y2: w.y2 + dy }, cols, rows)).filter(Boolean);
     const lost = [[Object.keys(S.tiles).length - Object.keys(tiles).length, 'painted tile'], [S.props.length - props.length, 'object'], [S.walls.length - walls.length, 'wall']].filter(l => l[0] > 0).map(l => plural(l[0], l[1]));
     const squeezed = S.tokens.filter(t => t.x + dx < 0 || t.y + dy < 0 || t.x + dx + t.w > cols || t.y + dy + t.h > rows).length;
     if (lost.length || squeezed) {
@@ -1500,7 +1540,7 @@
     for (const b of $('modeSeg').children) b.classList.toggle('on', b.dataset.mode === m);
     $('modeHint').textContent = m === 'build' ? buildHint() : HINTS[m];
     setCursor(m === 'walls' || m === 'measure' || (m === 'build' && ui.build.tool !== 'select') ? 'crosshair' : 'default');
-    $('measureBar').hidden = m !== 'measure';
+    $('measureBar').hidden = m !== 'measure'; $('wallBar').hidden = m !== 'walls';
     if (m === 'build') { ensurePalettes(); if (ui.tab !== 'build') setTab('build'); }
     else renderBuildState();
     requestRender();
@@ -1691,6 +1731,7 @@
     start(make(), entry);
   }
   function wipe(entry, done) {
+    pushUndo(); renderBuildState();
     S.tokens = []; S.walls = []; S.initCurrent = null;
     rpos.clear(); ui.sel = null; ui.hover = null; ui.hoverWall = null; gesture = null;
     changed(); renderInit(); updateBanner(); log(entry); toast(done);
@@ -1721,6 +1762,15 @@
   $('btnDisplay').onclick = toggleDisplay;
   $('shapeSeg').onclick = e => { const b = e.target.closest('button'); if (b) setShape(b.dataset.shape); };
   $('btnMeasureClear').onclick = () => setMeasure(null);
+  $('wallSeg').onclick = e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    ui.wallKind = b.dataset.kind;
+    for (const x of $('wallSeg').children) x.classList.toggle('on', x === b);
+  };
+  $('btnUndoTop').onclick = () => stepHistory(undo, redo);
+  $('btnRedoTop').onclick = () => stepHistory(redo, undo);
+  $('optBlock').onchange = () => propAct('block');
   setInterval(() => { if (disp && disp.closed) { disp = null; syncDisplayBtn(); } }, 1500);
   window.addEventListener('pagehide', () => { if (displayOpen()) try { disp.postMessage({ bmf: 'idle' }, '*'); } catch (e) { /* display gone */ } });
   $('btnExitFull').onclick = () => setFull(false);

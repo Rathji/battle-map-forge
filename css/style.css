@@ -133,6 +133,9 @@ code, pre { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .log div { padding: 1px 0; }
 .log time { color: #7d7196; margin-right: 8px; font-variant-numeric: tabular-nums; }
 
+.undo-bar { display: flex; gap: 4px; }
+.undo-bar .btn { padding: 5px 8px; display: grid; place-items: center; }
+.undo-bar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .measure-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .measure-bar .seg button { padding: 6px 11px; font-size: 13px; }
 .display-hint { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: calc(100% - 32px); background: rgba(23,16,34,.95); border: 1px solid var(--gold); color: var(--gold2); padding: 8px 16px; border-radius: 9px; font-size: 14px; text-align: center; pointer-events: none; }

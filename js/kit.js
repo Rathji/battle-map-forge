@@ -261,7 +261,7 @@
       ids.add(id);
       props.push({ id, k: p.k, x: U.clamp(x, 0, cols), y: U.clamp(y, 0, rows),
         w: U.clamp(U.num(p.w, 1), MIN_SIZE, MAX_SIZE), h: U.clamp(U.num(p.h, 1), MIN_SIZE, MAX_SIZE),
-        r: wrap(Math.round(U.num(p.r, 0)), 360), fx: !!p.fx });
+        r: wrap(Math.round(U.num(p.r, 0)), 360), fx: !!p.fx, b: !!p.b });
     }
     return { tiles, props, assets };
   }

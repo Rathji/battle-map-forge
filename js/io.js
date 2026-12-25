@@ -16,7 +16,7 @@
       board: { cols: S.cols, rows: S.rows },
       map: { id: S.map.id, name: S.map.name, src: S.map.src || null },
       tokens: S.tokens.map(t => Object.assign({}, t)),
-      walls: S.walls.map(w => ({ x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 })),
+      walls: S.walls.map(w => (w.door ? { x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, door: true, open: !!w.open } : { x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2 })),
       fog: !!S.fog,
       initiative: { current: S.initCurrent, lowFirst: !!S.initAsc },
       notes: S.notes.map(n => Object.assign({}, n)),
@@ -32,9 +32,12 @@
     return {
       format: 0.3,
       resolution: { map_origin: { x: 0, y: 0 }, map_size: { x: S.cols, y: S.rows }, pixels_per_grid: pixelsPerGrid },
-      line_of_sight: S.walls.map(w => [{ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }]),
+      line_of_sight: S.walls.filter(w => !w.door).map(w => [{ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }]),
       objects_line_of_sight: [],
-      portals: [],
+      portals: S.walls.filter(w => w.door).map(w => ({
+        position: { x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 }, bounds: [{ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }],
+        rotation: Math.atan2(w.y2 - w.y1, w.x2 - w.x1), closed: !w.open, freestanding: false
+      })),
       environment: { baked_lighting: true, ambient_light: 'ffffffff' },
       lights: [],
       tokens: S.tokens.map(t => ({
@@ -60,7 +63,7 @@
       tokenVision: !!S.fog, fogExploration: false, globalLight: !S.fog,
       walls: S.walls.map(w => ({
         c: [Math.round(w.x1 * g), Math.round(w.y1 * g), Math.round(w.x2 * g), Math.round(w.y2 * g)],
-        move: 20, sight: 20, light: 20, sound: 20, door: 0, ds: 0, dir: 0
+        move: 20, sight: 20, light: 20, sound: 20, door: w.door ? 1 : 0, ds: w.door && w.open ? 1 : 0, dir: 0
       })),
       tokens: S.tokens.map(t => {
         const tex = isWebAddress(t.img) ? t.img : null;
@@ -100,7 +103,9 @@
       const x2 = U.clamp(U.num(w.x2, NaN), 0, cols), y2 = U.clamp(U.num(w.y2, NaN), 0, rows);
       if ([x1, y1, x2, y2].some(Number.isNaN)) continue;
       if (Math.abs(x1 - x2) < 1e-4 && Math.abs(y1 - y2) < 1e-4) continue;
-      walls.push({ id: U.uid(), x1: round3(x1), y1: round3(y1), x2: round3(x2), y2: round3(y2) });
+      const o = { id: U.uid(), x1: round3(x1), y1: round3(y1), x2: round3(x2), y2: round3(y2) };
+      if (w.door) { o.door = true; o.open = !!w.open; }
+      walls.push(o);
     }
     if (walls.length > MAX_WALLS) { notes.push('The file holds ' + walls.length + ' walls. The first ' + MAX_WALLS + ' were kept.'); walls = walls.slice(0, MAX_WALLS); }
     let rawTokens = raw.tokens;
@@ -159,18 +164,18 @@
     const cols = side(res.map_size && res.map_size.x, 'map width'), rows = side(res.map_size && res.map_size.y, 'map height');
     const ox = U.num(res.map_origin && res.map_origin.x, 0), oy = U.num(res.map_origin && res.map_origin.y, 0);
     const walls = [];
-    const poly = line => {
+    const poly = (line, door, open) => {
       if (!Array.isArray(line)) return;
       for (let i = 1; i < line.length; i++) {
         const a = line[i - 1], b = line[i];
-        if (a && b) walls.push({ x1: a.x - ox, y1: a.y - oy, x2: b.x - ox, y2: b.y - oy });
+        if (a && b) walls.push({ x1: a.x - ox, y1: a.y - oy, x2: b.x - ox, y2: b.y - oy, door: !!door, open: !!open });
       }
     };
-    (Array.isArray(o.line_of_sight) ? o.line_of_sight : []).forEach(poly);
-    (Array.isArray(o.objects_line_of_sight) ? o.objects_line_of_sight : []).forEach(poly);
+    (Array.isArray(o.line_of_sight) ? o.line_of_sight : []).forEach(l => poly(l));
+    (Array.isArray(o.objects_line_of_sight) ? o.objects_line_of_sight : []).forEach(l => poly(l));
     const portals = Array.isArray(o.portals) ? o.portals : [];
-    portals.forEach(p => { if (p && Array.isArray(p.bounds)) poly(p.bounds); });
-    if (portals.length) notes.push(portals.length + ' door' + (portals.length === 1 ? ' was' : 's were') + ' imported as walls.');
+    portals.forEach(p => { if (p && Array.isArray(p.bounds)) poly(p.bounds, true, p.closed === false); });
+    if (portals.length) notes.push(portals.length + ' door' + (portals.length === 1 ? ' was' : 's were') + ' imported. Click a door in Move mode to open or close it.');
     if (Array.isArray(o.lights) && o.lights.length) notes.push(o.lights.length + ' light' + (o.lights.length === 1 ? ' was' : 's were') + ' dropped. This app has no lighting.');
     let cur = null, anyInit = false;
     const tokens = (Array.isArray(o.tokens) ? o.tokens : []).filter(t => t && typeof t === 'object').map(t => {
@@ -206,10 +211,10 @@
     const pad = U.clamp(U.num(o.padding, 0), 0, 0.5);
     const padX = Math.ceil(pad * width / g) * g, padY = Math.ceil(pad * height / g) * g;
     const walls = (Array.isArray(o.walls) ? o.walls : []).filter(w => w && Array.isArray(w.c) && w.c.length >= 4).map(w => ({
-      x1: (w.c[0] - padX) / g, y1: (w.c[1] - padY) / g, x2: (w.c[2] - padX) / g, y2: (w.c[3] - padY) / g
+      x1: (w.c[0] - padX) / g, y1: (w.c[1] - padY) / g, x2: (w.c[2] - padX) / g, y2: (w.c[3] - padY) / g, door: w.door > 0, open: w.door > 0 && w.ds === 1
     }));
     const doors = (Array.isArray(o.walls) ? o.walls : []).filter(w => w && w.door > 0).length;
-    if (doors) notes.push(doors + ' door' + (doors === 1 ? ' was' : 's were') + ' imported as walls.');
+    if (doors) notes.push(doors + ' door' + (doors === 1 ? ' was' : 's were') + ' imported. Click a door in Move mode to open or close it.');
     if (Array.isArray(o.lights) && o.lights.length) notes.push(o.lights.length + ' light' + (o.lights.length === 1 ? ' was' : 's were') + ' dropped. This app has no lighting.');
     let cur = null;
     const tokens = (Array.isArray(o.tokens) ? o.tokens : []).filter(t => t && typeof t === 'object').map(t => {

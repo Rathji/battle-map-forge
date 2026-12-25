@@ -53,6 +53,12 @@
           <button data-mode="build">Build</button>
           <button data-mode="measure">Measure</button>
         </div>
+        <div id="wallBar" class="measure-bar" hidden>
+          <div class="seg" id="wallSeg">
+            <button data-kind="wall" class="on">Wall</button>
+            <button data-kind="door">Door</button>
+          </div>
+        </div>
         <div id="measureBar" class="measure-bar" hidden>
           <div class="seg" id="shapeSeg">
             <button data-shape="ruler" class="on">Ruler</button>
@@ -62,6 +68,10 @@
             <button data-shape="cube">Cube</button>
           </div>
           <button id="btnMeasureClear" class="btn sm" disabled>Clear</button>
+        </div>
+        <div class="undo-bar">
+          <button id="btnUndoTop" class="btn sm" title="Undo (Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 24 24"><path d="M8 13L4 9l4-4"/><path d="M4 9h10a5 5 0 0 1 0 10h-3"/></svg></button>
+          <button id="btnRedoTop" class="btn sm" title="Redo (Ctrl+Y)" aria-label="Redo" disabled><svg viewBox="0 0 24 24"><path d="M16 13l4-4-4-4"/><path d="M20 9H10a5 5 0 0 0 0 10h3"/></svg></button>
         </div>
         <div id="modeHint" class="hint"></div>
       </div>
@@ -126,7 +136,7 @@
         </label>
         <p class="sub">The name is kept for future sessions.</p>
         <label class="switch"><input id="fogToggle" type="checkbox"><span class="track"></span><span>Enforce fog of war</span></label>
-        <p class="sub">With fog on, Player View darkens every cell that no token can see. Walls and tokens block sight.</p>
+        <p class="sub">With fog on, Player View darkens every cell that no token can see. Walls, closed doors and tokens block sight. Objects marked in the Build tab block it too.</p>
         <div class="stack">
           <button id="btnClear" class="btn danger">Clear map</button>
           <button id="btnEnd" class="btn">End session</button>
@@ -224,6 +234,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <label class="switch small"><input id="optKeep" type="checkbox" checked><span class="track"></span><span>Keep proportions when resizing</span></label>
         <h3>Selected object</h3>
         <div id="propName" class="sub">No object selected. Use Select, then click an object on the map.</div>
+        <label class="switch small"><input id="optBlock" type="checkbox" disabled><span class="track"></span><span>Blocks sight under fog of war</span></label>
         <div class="tool-row" id="propActions">
           <button data-act="rotl" class="btn sm">Rotate left</button>
           <button data-act="rotr" class="btn sm">Rotate right</button>
@@ -271,7 +282,8 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Two ways to start.</b> A blank table opens an empty dungeon grid. The solo demo opens Meadow Clearing with five heroes placed.</li>
         <li><b>Add tokens.</b> In the Import tab, tap a library portrait to place that character. Paste custom characters, one per line, to add many at once.</li>
         <li><b>Move and resize.</b> Drag a token to move it. It snaps to the grid. Drag the handle at its bottom-right corner to resize it from 1 to 8 cells per side. Delete removes the token under the cursor.</li>
-        <li><b>Walls.</b> Switch to Walls mode and drag from one grid corner to another. Erase mode removes a wall with one click.</li>
+        <li><b>Walls and doors.</b> Switch to Walls mode, pick Wall or Door, and drag from one grid corner to another. In Move mode, click a door to open or close it. An open door lets sight through. Erase mode removes a wall or a door with one click.</li>
+        <li><b>Undo.</b> The arrow buttons, Ctrl+Z and Ctrl+Y step back and forward through token, wall, tile and object changes.</li>
         <li><b>Maps.</b> In the Map tab, pick one of five built-in maps or upload an image from this device. Scene files can be exported and imported there too.</li>
         <li><b>Build a map.</b> In the Build tab, pick a ground tile and drag to paint, or pick an object and click to place it. Use Select to move, resize, rotate or delete an object. Import your own tile and object images there.</li>
         <li><b>Fog of war.</b> Turn on "Enforce fog of war" in the Session tab, then press the eye button to preview Player View. Select one token to see only what that token sees.</li>
