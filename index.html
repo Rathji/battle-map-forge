@@ -22,6 +22,11 @@
     </div>
     <h1>Battle-Map-Forge</h1>
     <p class="tag">A battle map for one dungeon master on one device. Works offline.</p>
+    <form id="loginBox" class="login" hidden>
+      <label class="field"><span>Server password</span><input id="loginPass" type="password" autocomplete="current-password"></label>
+      <p id="loginErr" class="sub" hidden></p>
+      <button class="btn gold big" type="submit">Sign in</button>
+    </form>
     <div class="lobby-actions">
       <button id="btnNew" class="btn gold big">New blank table<small>An empty 22 × 17 dungeon grid</small></button>
       <button id="btnDemo" class="btn big">Solo demo<small>Meadow Clearing with five heroes placed</small></button>
@@ -33,10 +38,11 @@
         <div class="lib-title">Saved tables</div>
         <div id="tableRows"></div>
       </div>
+      <button id="btnUpload" class="btn ghost" hidden></button>
       <button id="btnInstall" class="btn ghost" hidden>Install as an app</button>
       <button id="btnHow" class="btn ghost">How it works</button>
     </div>
-    <p class="fine">Everything stays on this device. Nothing is sent anywhere.</p>
+    <p id="storeNote" class="fine">Everything stays on this device. Nothing is sent anywhere.</p>
   </div>
 </div>
 
@@ -136,6 +142,12 @@
           <input id="tableName" type="text" maxlength="40" autocomplete="off">
         </label>
         <p class="sub">The start screen lists saved tables by this name.</p>
+        <div id="netDisplay" hidden>
+          <label class="field"><span>Player display on another device</span>
+            <input id="netDisplayUrl" type="text" readonly>
+          </label>
+          <p id="netDisplayNote" class="sub"></p>
+        </div>
         <label class="field"><span>Display name</span>
           <input id="nameInput" type="text" maxlength="30" autocomplete="off">
         </label>

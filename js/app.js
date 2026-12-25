@@ -57,14 +57,24 @@
     if (!S || DISPLAY) return saveChain;
     const s = S;
     writing++;
-    saveChain = saveChain.then(() => pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(() => { saveWarned = false; store.del(PENDING_KEY); }, () => {
-      if (!saveWarned) { saveWarned = true; toast('This device is out of storage, so the table was not saved. Export a scene file to keep it.', true); }
+    saveChain = saveChain.then(() => stale ? null : pristine(s) ? B.db.remove(s.id) : B.db.save(summary(s), s)).then(() => { saveWarned = false; store.del(PENDING_KEY); }, e => {
+      if (e && e.code === 'conflict') { if (!stale) { stale = true; conflict(s); } return; }
+      if (!saveWarned) { saveWarned = true; toast(B.net.on ? 'The server did not save the table. Export a scene file to keep it.' : 'This device is out of storage, so the table was not saved. Export a scene file to keep it.', true); }
     }).then(() => { writing--; });
     return saveChain;
   }
+  /* The server refused a save because another device saved this table after this one opened it. The dungeon master picks which copy stays. */
+  let stale = false;
+  async function conflict(s) {
+    const keep = await ask('"' + s.name + '" was saved from another device after this one opened it. Keep the copy on this device and replace the other one?', 'Keep this copy');
+    if (S !== s) return;
+    if (!keep) return toast('Changes made here are no longer saved. Open the table again from the start screen to get the other copy.', true);
+    try { await B.db.save(summary(s), s, true); stale = false; toast('This copy replaced the other one'); }
+    catch (e) { toast('The server did not save the table. Export a scene file to keep it.', true); }
+  }
   /* A page that is closing may not finish a database write. A copy in localStorage covers that, and the next visit moves it into the saved list. */
   function saveOnLeave() {
-    if (!S || !(saveTimer || writing)) return;
+    if (!S || stale || !(saveTimer || writing)) return;
     try { if (!pristine(S)) store.set(PENDING_KEY, JSON.stringify(S)); } catch (e) { /* too large for localStorage: the database write still runs */ }
     saveNow();
   }
@@ -101,7 +111,33 @@
   let disp = null, dispSent = null, dispTimer = 0;
   const displayOpen = () => !!disp && !disp.closed;
   function syncDisplayBtn() { $('btnDisplay').setAttribute('aria-pressed', String(displayOpen())); }
-  function queueDisplay() { if (!DISPLAY && displayOpen() && !dispTimer) dispTimer = setTimeout(pushDisplay, 40); }
+  function queueDisplay() { if (DISPLAY) return; if (displayOpen() && !dispTimer) dispTimer = setTimeout(pushDisplay, 40); queueNet(); }
+  /* What players may see, as one message. sent remembers which images the receiver already holds. */
+  function displayMsg(sent) {
+    const msg = { bmf: 'state', measure: ui.measure, S: { cols: S.cols, rows: S.rows, walls: S.walls, fog: S.fog, initCurrent: S.initCurrent, initAsc: S.initAsc, tiles: S.tiles, props: S.props,
+      tokens: S.tokens.map(t => Object.assign({}, t, { hp: 0 })), map: { id: S.map.id } } };
+    if (sent.src !== S.map.src) { msg.src = S.map.src || null; sent.src = S.map.src; }
+    const akey = S.assets.map(a => a.id).join();
+    if (sent.akey !== akey) { msg.assets = S.assets; sent.akey = akey; }
+    return msg;
+  }
+  /* With a server behind the page, the same picture goes there too, so a display on another device can follow it. */
+  let netSent = null, netTimer = 0, netBusy = false, netAgain = false;
+  function queueNet() { if (!DISPLAY && B.net.on && B.net.info && B.net.info.authed && !netTimer) netTimer = setTimeout(pushNet, 150); }
+  async function pushNet() {
+    netTimer = 0;
+    if (netBusy) { netAgain = true; return; }
+    netBusy = true;
+    try {
+      let msg;
+      if (!S || !active) { netSent = null; msg = { bmf: 'idle' }; }
+      else msg = displayMsg(netSent || (netSent = { src: undefined, akey: null }));
+      const r = await B.net.api('display', { method: 'PUT', body: msg });
+      if (r && r.resend) { netSent = null; netAgain = true; } // the server restarted and needs the images again
+    } catch (e) { netSent = null; } // the next change sends a full picture
+    netBusy = false;
+    if (netAgain) { netAgain = false; queueNet(); }
+  }
   /* Sends what players may see. Notes, the log and hit points stay in this window. Large images go only when they change. */
   function pushDisplay(full) {
     clearTimeout(dispTimer); dispTimer = 0;
@@ -109,12 +145,7 @@
     try {
       if (!S || !active) { dispSent = null; disp.postMessage({ bmf: 'idle' }, '*'); return; }
       if (full === true || !dispSent) dispSent = { src: undefined, akey: null };
-      const msg = { bmf: 'state', measure: ui.measure, S: { cols: S.cols, rows: S.rows, walls: S.walls, fog: S.fog, initCurrent: S.initCurrent, initAsc: S.initAsc, tiles: S.tiles, props: S.props,
-        tokens: S.tokens.map(t => Object.assign({}, t, { hp: 0 })), map: { id: S.map.id } } };
-      if (dispSent.src !== S.map.src) { msg.src = S.map.src || null; dispSent.src = S.map.src; }
-      const akey = S.assets.map(a => a.id).join();
-      if (dispSent.akey !== akey) { msg.assets = S.assets; dispSent.akey = akey; }
-      disp.postMessage(msg, '*');
+      disp.postMessage(displayMsg(dispSent), '*');
     } catch (e) { /* the display window went away */ }
   }
   function toggleDisplay() {
@@ -135,9 +166,19 @@
     document.title = 'Battle-Map-Forge player display';
     $('lobby').hidden = true; $('table').hidden = false;
     hint.textContent = WAIT; hint.hidden = false;
-    window.addEventListener('message', e => {
-      const d = e.data;
-      if (!window.opener || e.source !== window.opener || !d || typeof d !== 'object') return;
+    window.addEventListener('message', e => { if (window.opener && e.source === window.opener) apply(e.data); });
+    /* Opened on another device there is no table window to listen to, so the picture comes from the server. */
+    if (B.net.on && !window.opener) {
+      const k = (/[?&]k=([\w-]+)/.exec(location.search) || [])[1];
+      const feed = new EventSource('api/display/events' + (k ? '?k=' + k : ''));
+      feed.onmessage = e => { try { apply(JSON.parse(e.data)); } catch (err) { /* not a display message */ } };
+      feed.onerror = () => {
+        S = null; active = false; clearTimeout(hideTimer); hint.hidden = false;
+        hint.textContent = feed.readyState === 2 ? 'The server refused this display address. Copy it again from the Session tab of the table.' : 'The connection to the server dropped. Trying again.';
+      };
+    }
+    function apply(d) {
+      if (!d || typeof d !== 'object') return;
       if (d.bmf === 'idle') {
         S = null; active = false; clearTimeout(hideTimer); hint.textContent = WAIT; hint.hidden = false;
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#08060d'; ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -155,7 +196,7 @@
       if (mapChanged) refreshBg();
       if (!old) { hint.textContent = 'Player display. Press F11 for full screen. Drag to pan, scroll to zoom, F to fit.'; clearTimeout(hideTimer); hideTimer = setTimeout(() => { hint.hidden = true; }, 7000); }
       requestRender();
-    });
+    }
     const hello = () => { try { if (window.opener) window.opener.postMessage({ bmf: 'hello', have: !!S }, '*'); } catch (e) { /* the opener went away */ } };
     hello(); setInterval(hello, 2500);
   }
@@ -588,9 +629,9 @@
     }
     return out;
   }
-  function loadGroups() {
+  function loadGroups() { try { return cleanGroups(JSON.parse(store.get(GROUP_KEY))); } catch (e) { return []; } }
+  function cleanGroups(a) {
     try {
-      const a = JSON.parse(store.get(GROUP_KEY));
       return (Array.isArray(a) ? a : []).slice(0, MAX_GROUPS).map(g => ({
         id: typeof g.id === 'string' && /^[\w-]{1,40}$/.test(g.id) ? g.id : U.uid(), name: String(g.name || 'Group').slice(0, 40), items: cleanItems(g.items),
         thumb: typeof g.thumb === 'string' && /^data:image\/(png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(g.thumb) && g.thumb.length < 80000 ? g.thumb : ''
@@ -598,6 +639,7 @@
     } catch (e) { return []; }
   }
   function storeGroups() {
+    if (B.net.on) { B.net.api('groups', { method: 'PUT', body: groups }).catch(() => toast('The server did not save the groups.', true)); return true; }
     try { store.set(GROUP_KEY, JSON.stringify(groups)); return true; }
     catch (e) { toast('This device is out of storage, so the group was not saved.', true); return false; }
   }
@@ -1859,7 +1901,7 @@
   }
   async function deleteTable(id) {
     const t = tables.find(x => x.id === id);
-    if (!t || !(await ask('Delete "' + t.name + '" from this device? This cannot be undone.', 'Delete save'))) return;
+    if (!t || !(await ask('Delete "' + t.name + '" from ' + (B.net.on ? 'the server' : 'this device') + '? This cannot be undone.', 'Delete save'))) return;
     await B.db.remove(id).catch(() => { /* storage unavailable */ });
     refreshLobby();
   }
@@ -1881,11 +1923,12 @@
     setMode('move'); setTab(ui.tab); openSide(false); wrap.classList.remove('full'); $('btnExitFull').hidden = true;
     autoFit = true; resize(); refreshBg(); renderAll();
     if (entry) log(entry);
+    stale = false; netSent = null;
     saveNow(); setMeasure(null); pushDisplay(true);
   }
   async function toLobby() {
     const done = saveNow();
-    active = false; S = null; ui.measure = null; pushDisplay();
+    active = false; S = null; ui.measure = null; pushDisplay(); queueNet();
     $('table').hidden = true; $('lobby').hidden = false;
     await done; refreshLobby();
   }
@@ -1936,7 +1979,10 @@
   $('btnRedoTop').onclick = () => stepHistory(redo, undo);
   $('optBlock').onchange = () => propAct('block');
   setInterval(() => { if (disp && disp.closed) { disp = null; syncDisplayBtn(); } }, 1500);
-  window.addEventListener('pagehide', () => { if (displayOpen()) try { disp.postMessage({ bmf: 'idle' }, '*'); } catch (e) { /* display gone */ } });
+  window.addEventListener('pagehide', () => {
+    if (displayOpen()) try { disp.postMessage({ bmf: 'idle' }, '*'); } catch (e) { /* display gone */ }
+    if (!DISPLAY && B.net.on && active) B.net.api('display', { method: 'PUT', body: { bmf: 'idle' }, keepalive: true }).catch(() => { /* the server is gone too */ });
+  });
   $('btnExitFull').onclick = () => setFull(false);
 
   $('btnRestart').onclick = async () => {
@@ -2082,7 +2128,52 @@
     evt.prompt();
   };
 
+  /* ---------- Start: straight to the start screen, or through the server's sign-in ---------- */
+  const lobbyActions = document.querySelector('.lobby-actions');
+  async function serverReady() {
+    const info = B.net.info;
+    $('loginBox').hidden = true; lobbyActions.hidden = false;
+    $('storeNote').textContent = 'Tables are saved on the server at ' + location.host + '. Nothing is sent anywhere else.';
+    groups = cleanGroups(await B.net.api('groups').catch(() => [])); palReady = false;
+    await migrate(); await refreshLobby();
+    /* The address a television or tablet opens. A server that accepts only this computer has none to give. */
+    const here = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname), host = here && info.addresses[0] ? info.addresses[0] + ':' + info.port : location.host;
+    $('netDisplay').hidden = false; $('netDisplayUrl').hidden = info.local;
+    $('netDisplayUrl').value = location.protocol + '//' + host + location.pathname + '?display=1' + (info.displayKey ? '&k=' + info.displayKey : '');
+    $('netDisplayNote').textContent = info.local ? 'The server accepts only this computer. Start it with a password and --host 0.0.0.0 to show the map on another device.'
+      : 'Open this address on the television or tablet. It shows what players may see and cannot change anything.';
+    const mine = await B.dbLocal.list().catch(() => []);
+    $('btnUpload').hidden = !mine.length;
+    $('btnUpload').textContent = 'Copy ' + plural(mine.length, 'table') + ' from this browser to the server';
+    openHelp();
+  }
+  async function serverStart() {
+    lobbyActions.hidden = true;
+    try { if (await B.net.hello()) return serverReady(); }
+    catch (e) { $('storeNote').textContent = 'The server did not answer. Reload the page to try again.'; return; }
+    $('loginBox').hidden = false; $('loginPass').focus();
+  }
+  $('loginBox').onsubmit = async e => {
+    e.preventDefault();
+    const err = $('loginErr');
+    try { await B.net.login($('loginPass').value); $('loginPass').value = ''; err.hidden = true; serverReady(); }
+    catch (x) { err.textContent = x.message; err.hidden = false; $('loginPass').select(); }
+  };
+  $('netDisplayUrl').onfocus = e => e.target.select();
+  /* Copies the tables kept in this browser to the server. The browser's own copies stay where they are. */
+  $('btnUpload').onclick = async () => {
+    let done = 0, skipped = 0;
+    for (const m of await B.dbLocal.list().catch(() => [])) {
+      const s = normalise(await B.dbLocal.load(m.id).catch(() => null));
+      if (!s) continue;
+      try { await B.db.save(summary(s), s); done++; } catch (e) { skipped++; }
+    }
+    await refreshLobby();
+    toast('Copied ' + plural(done, 'table') + (skipped ? '. Skipped ' + skipped + ' that the server already holds or refused.' : ''), !!skipped && !done);
+  };
+
   if (DISPLAY) { document.body.classList.add('display'); startDisplay(); }
+  else if (B.net.on) serverStart();
   else { migrate().then(refreshLobby); openHelp(); }
 
   /* Read-only hooks for checking the app from the console. */

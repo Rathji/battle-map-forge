@@ -1,4 +1,5 @@
-/* Battle-Map-Forge: saved tables on this device. IndexedDB holds them. localStorage is the fallback. */
+/* Battle-Map-Forge: saved tables. With no server they stay on this device, in IndexedDB or localStorage.
+   Served by the Battle-Map-Forge server, they are kept there, so every device that opens the server sees the same list. */
 (function (B) {
   'use strict';
   const DB = 'bmf', META = 'meta', DATA = 'data', LS_INDEX = 'bmf.index', LS_TABLE = 'bmf.t.';
@@ -37,7 +38,7 @@
     setIndex(a) { localStorage.setItem(LS_INDEX, JSON.stringify(a)); }
   };
 
-  B.db = {
+  const local = {
     /* Summaries of every saved table, newest first. */
     async list() {
       const d = await open();
@@ -61,4 +62,56 @@
       try { localStorage.removeItem(LS_TABLE + id); ls.setIndex(ls.index().filter(m => m.id !== id)); } catch (e) { /* storage unavailable */ }
     }
   };
+
+  /* ---------- The server, when one serves this page ---------- */
+  const TOKEN_KEY = 'bmf.token';
+  const net = B.net = {
+    /* The server adds this tag to the page it serves. A page from disk or a plain web host has none and makes no request. */
+    on: !!document.querySelector('meta[name="bmf-server"]'),
+    info: null,
+    token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } },
+    /* One request to the server's own address. Rejects with an error whose code says why: 'auth', 'conflict', 'offline' or the status. */
+    async api(path, opt) {
+      opt = opt || {};
+      const headers = {}, t = net.token();
+      if (t) headers.authorization = 'Bearer ' + t;
+      if (opt.body !== undefined) headers['content-type'] = 'application/json';
+      let res;
+      try { res = await fetch('api/' + path, { method: opt.method || 'GET', headers, body: opt.body === undefined ? undefined : JSON.stringify(opt.body), keepalive: !!opt.keepalive, cache: 'no-store' }); }
+      catch (e) { throw Object.assign(new Error('The server did not answer.'), { code: 'offline' }); }
+      const body = await res.json().catch(() => null);
+      if (res.ok) return body;
+      throw Object.assign(new Error((body && body.error) || 'The server refused the request.'), { code: res.status === 401 ? 'auth' : res.status === 409 ? 'conflict' : res.status });
+    },
+    /* Reads what the server allows this device. Resolves to false when a password is still needed. */
+    async hello() { net.info = await net.api('info'); return net.info.authed; },
+    async login(password) {
+      const r = await net.api('login', { method: 'POST', body: { password } });
+      try { localStorage.setItem(TOKEN_KEY, r.token); } catch (e) { /* the sign-in lasts until this page closes */ }
+      return net.hello();
+    }
+  };
+  /* The revision of each table as this device last read or wrote it. The server refuses a save made from an older one. */
+  const revs = new Map();
+  const remote = {
+    async list() {
+      const a = await net.api('tables');
+      a.forEach(m => { if (!revs.has(m.id)) revs.set(m.id, m.rev); });
+      return a.filter(m => m && typeof m.id === 'string').sort((x, y) => (y.updated || 0) - (x.updated || 0));
+    },
+    async load(id) {
+      const t = await net.api('tables/' + encodeURIComponent(id)).catch(e => { if (e.code === 404) return null; throw e; });
+      if (!t) return null;
+      revs.set(id, t.meta.rev);
+      return t.data;
+    },
+    async save(meta, data, force) {
+      const r = await net.api('tables/' + encodeURIComponent(meta.id), { method: 'PUT', body: { meta, data, base: revs.get(meta.id), force: !!force } });
+      revs.set(meta.id, r.rev);
+    },
+    async remove(id) { await net.api('tables/' + encodeURIComponent(id), { method: 'DELETE' }); revs.delete(id); }
+  };
+
+  B.dbLocal = local;
+  B.db = net.on ? remote : local;
 })(window.BMF);

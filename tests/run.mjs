@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url)), root = resolve(here, '..'), PORT = Number(process.env.BMF_PORT) || 8799;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.json': 'application/json' };
-const ALL = ['core', 'build', 'tables-resize', 'measure-display', 'doors-undo', 'groups-offline'];
+const ALL = ['core', 'build', 'tables-resize', 'measure-display', 'doors-undo', 'groups-offline', 'server'];
 
 const server = createServer(async (req, res) => {
   let file;

@@ -26,7 +26,11 @@ Then open `http://localhost:8765/index.html`.
 - Saved tables on the device, with undo and redo.
 - Scene import and export: native JSON, Universal VTT, Foundry VTT and PNG.
 
-Everything stays on the device. The app sends nothing anywhere.
+Opened from a file or a plain web host, the app keeps everything in the browser and sends nothing anywhere.
+
+## Optional server
+
+`node server/server.js` serves the app at `http://localhost:8777/` and keeps the saved tables as files. Every device that opens the server then sees the same tables, and a television or tablet can show a read-only player display. The server has no dependencies and sends nothing to any other machine. `docs/server.md` covers a home network, the password, Docker and the limits.
 
 ## Layout
 
@@ -38,9 +42,11 @@ Everything stays on the device. The app sends nothing anywhere.
 | `js/maps.js` | The five built-in maps |
 | `js/kit.js` | Ground tiles and objects for map building |
 | `js/io.js` | Scene file import and export |
-| `js/store.js` | Saved tables in IndexedDB |
+| `js/store.js` | Saved tables, in the browser or on the server |
 | `js/app.js` | Table state, rendering, input and panels |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline caching and install |
+| `server/server.js` | The optional server: saved tables as files and the network player display |
+| `Dockerfile` | A container image for the server |
 | `tests/` | Headless Chrome checks. Run them with `node tests/run.mjs` |
 | `docs/` | Design notes and decisions |
 | `NEXT-STEPS.md` | The current plan |
