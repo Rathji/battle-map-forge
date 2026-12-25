@@ -192,12 +192,12 @@ try {
 
   /* Edits caught by a closing page come back as a table of their own when the server has moved on. */
   const cur = (await call(site.url, 'api/tables/' + id, { token })).body;
-  await a.ev(`(()=>{const s=${JSON.stringify(Object.assign({}, cur.data, { name: 'Late edit' }))};localStorage.setItem('bmf.left.'+s.id,JSON.stringify(s));localStorage.setItem('bmf.leftrev.'+s.id,'1');})()`);
+  await a.ev(`(()=>{const s=${JSON.stringify(Object.assign({}, cur.data, { name: 'Late edit' }))};localStorage.setItem('bmf.left.'+s.id+'.old',JSON.stringify(s));localStorage.setItem('bmf.leftrev.'+s.id+'.old',JSON.stringify({rev:1,at:1}));})()`);
   await a.goto(site.url); await a.sleep(900);
   let all = (await call(site.url, 'api/tables', { token })).body;
   ok('older leave-time copy becomes its own table', all.some(t => t.name === 'Late edit (recovered)') && all.find(t => t.id === id).name === 'From A again', all.map(t => t.name));
   ok('leave-time copy is cleared', await a.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
-  await a.ev(`(()=>{localStorage.setItem('bmf.left.'+${JSON.stringify(id)},${JSON.stringify(JSON.stringify(cur.data))});localStorage.setItem('bmf.leftrev.'+${JSON.stringify(id)},'1');})()`);
+  await a.ev(`(()=>{localStorage.setItem('bmf.left.'+${JSON.stringify(id)}+'.old',${JSON.stringify(JSON.stringify(cur.data))});localStorage.setItem('bmf.leftrev.'+${JSON.stringify(id)}+'.old',JSON.stringify({rev:1,at:1}));})()`);
   await a.goto(site.url); await a.sleep(900);
   ok('a copy the server already holds adds nothing', (await call(site.url, 'api/tables', { token })).body.length === all.length && await a.ev(`Object.keys(localStorage).every(k=>k.indexOf('bmf.left')!==0)`));
   /* Copies are kept per table, and one that cannot be stored yet does not block the others. */

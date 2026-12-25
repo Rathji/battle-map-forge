@@ -61,7 +61,7 @@
       if (r === SKIPPED) return;
       saveWarned = false;
       /* Only a save that began after the leave-time copy was written holds everything in it. */
-      if (leftSeq.get(s.id) < n) { leftSeq.delete(s.id); store.del(LEFT + s.id); store.del(LEFT_REV + s.id); }
+      if (leftSeq.get(s.id) < n) { leftSeq.delete(s.id); store.del(LEFT + s.id + PAGE); store.del(LEFT_REV + s.id + PAGE); }
     }, e => {
       if (e && e.code === 'conflict') { if (!stale) { stale = true; conflict(s); } return; }
       if (!saveWarned) { saveWarned = true; toast(B.net.on ? 'The server did not save the table. Export a scene file to keep it.' : 'This device is out of storage, so the table was not saved. Export a scene file to keep it.', true); }
@@ -70,7 +70,7 @@
   }
   /* The server refused a save because another device saved this table after this one opened it. The dungeon master picks which copy stays. */
   let stale = false, saveSeq = 0;
-  const SKIPPED = {}, leftSeq = new Map(); // leftSeq: for each table, the point in the order of saves at which its leave-time copy was written
+  const SKIPPED = {}, PAGE = '.' + U.uid(), leftSeq = new Map(); // leftSeq: for each table, the point in the order of saves at which its leave-time copy was written
   const HERE = B.net.on ? 'The server' : 'This device', WHERE = B.net.on ? 'on the server' : 'on this device';
   async function conflict(s) {
     const keep = await ask('"' + s.name + '" was saved from another device after this one opened it. Keep the copy on this device and replace the other one?', 'Keep this copy');
@@ -79,10 +79,11 @@
     try { await B.db.save(summary(s), s, true); stale = false; toast('This copy replaced the other one'); }
     catch (e) { toast('The server did not save the table. Export a scene file to keep it.', true); }
   }
-  /* A page that is closing may not finish a write. A copy in localStorage covers that, one per table, and the next visit moves it into the saved list. */
+  /* A page that is closing may not finish a write. A copy in localStorage covers that, and the next visit moves it into the saved list.
+     Each page load writes under its own key, so it never replaces or clears a copy that an earlier visit left and could not store. */
   function saveOnLeave() {
     if (!S || stale || !(saveTimer || writing)) return;
-    try { if (!pristine(S)) { store.set(LEFT + S.id, JSON.stringify(S)); store.set(LEFT_REV + S.id, String(B.db.rev(S.id))); leftSeq.set(S.id, ++saveSeq); } } catch (e) { /* too large for localStorage: the database write still runs */ }
+    try { if (!pristine(S)) { store.set(LEFT + S.id + PAGE, JSON.stringify(S)); store.set(LEFT_REV + S.id + PAGE, JSON.stringify({ rev: B.db.rev(S.id), at: Date.now() })); leftSeq.set(S.id, ++saveSeq); } } catch (e) { /* too large for localStorage: the database write still runs */ }
     saveNow();
   }
   /* Turns stored data into a valid table, or null when it is not one. */
@@ -103,6 +104,7 @@
   async function migrate() {
     let left = [];
     try { left = Object.keys(localStorage).filter(k => k.indexOf(LEFT) === 0); } catch (e) { /* storage unavailable */ }
+    const now = left.length ? await B.db.list().catch(() => []) : [];
     for (const key of [SAVE_KEY, PENDING_KEY].concat(left)) {
       const old = store.get(key), revKey = key.indexOf(LEFT) === 0 ? LEFT_REV + key.slice(LEFT.length) : null;
       if (!old) continue;
@@ -111,11 +113,16 @@
       try {
         if (s && !pristine(s)) {
           if (key === SAVE_KEY && s.name === DEFAULT_NAME) s.name = 'My table';
-          if (key !== SAVE_KEY) B.db.setRev(s.id, revKey ? parseInt(store.get(revKey), 10) : NaN); // the revision this copy was made from, when it is known
-          try { await B.db.save(summary(s), s); }
-          catch (e) {
+          let made = {};
+          try { made = (revKey && JSON.parse(store.get(revKey))) || {}; } catch (e) { /* no record of when the copy was made */ }
+          if (key !== SAVE_KEY) B.db.setRev(s.id, made.rev); // the revision this copy was made from, when it is known
+          try {
+            /* A table saved after the copy was made is newer than the copy, in the browser's own store as well as on a server. */
+            if (revKey && now.some(m => m.id === s.id && (m.updated || 0) > U.num(made.at, 0))) throw Object.assign(new Error('the saved table is newer'), { code: 'conflict' });
+            await B.db.save(summary(s), s);
+          } catch (e) {
             if (e.code !== 'conflict') throw e;
-            /* The server moved on. When it already holds these exact edits the copy is spent. Otherwise it becomes a table of its own, so neither side is lost. */
+            /* The saved table moved on. When it already holds these exact edits the copy is spent. Otherwise it becomes a table of its own, so neither side is lost. */
             const cur = await B.db.load(s.id);
             if (JSON.stringify(cur) !== old) { s.id = U.uid(); s.name = s.name.slice(0, 28) + ' (recovered)'; await B.db.add(summary(s), s); }
           }
