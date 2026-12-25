@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d0a14">
+<title>Battle-Map-Forge</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 4l22 8v18c0 14-9 24-22 30C19 54 10 44 10 30V12z' fill='%231a1326' stroke='%23d4af37' stroke-width='4'/%3E%3Ccircle cx='32' cy='30' r='7' fill='%23d4af37'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- Start screen -->
+<div id="lobby" class="screen lobby">
+  <div class="lobby-card">
+    <div class="crest" aria-hidden="true">
+      <svg viewBox="0 0 64 64" width="64" height="64"><path d="M32 4l22 8v18c0 14-9 24-22 30C19 54 10 44 10 30V12z" fill="#1a1326" stroke="#d4af37" stroke-width="2.5"/><path d="M20 20h24M20 30h24M20 40h24M26 14v32M38 14v32" stroke="#d4af37" stroke-width="1.2" opacity=".7"/><circle cx="32" cy="30" r="5" fill="#d4af37"/></svg>
+    </div>
+    <h1>Battle-Map-Forge</h1>
+    <p class="tag">A battle map for one dungeon master on one device. Works offline.</p>
+    <div class="lobby-actions">
+      <button id="btnNew" class="btn gold big">New blank table<small>An empty 22 × 17 dungeon grid</small></button>
+      <button id="btnDemo" class="btn big">Solo demo<small>Meadow Clearing with five heroes placed</small></button>
+      <div id="continueRow" class="continue-row" hidden>
+        <button id="btnContinue" class="btn big">Continue last table<small id="continueInfo"></small></button>
+        <button id="btnDeleteSave" class="btn danger">Delete save</button>
+      </div>
+      <button id="btnHow" class="btn ghost">How it works</button>
+    </div>
+    <p class="fine">Everything stays on this device. Nothing is sent anywhere.</p>
+  </div>
+</div>
+
+<!-- Table screen -->
+<div id="table" class="screen table" hidden>
+  <header class="topbar">
+    <div class="brand">Battle-Map-Forge</div>
+    <div class="pill" id="statusPill">Local table</div>
+    <div class="who"><span class="role">You — dungeon master</span><span id="whoName" class="pname"></span></div>
+  </header>
+
+  <div class="main">
+    <section class="left">
+      <div class="toolbar" role="toolbar" aria-label="DM tools">
+        <div class="seg" id="modeSeg">
+          <button data-mode="move" class="on">Move</button>
+          <button data-mode="walls">Walls</button>
+          <button data-mode="erase">Erase</button>
+          <button data-mode="build">Build</button>
+        </div>
+        <div id="modeHint" class="hint"></div>
+      </div>
+
+      <div class="mapwrap" id="mapWrap">
+        <canvas id="map" tabindex="0" aria-label="Battle map"></canvas>
+        <div id="banner" class="banner" hidden></div>
+        <div class="mapctl" id="mapCtl">
+          <button id="btnPV" title="Player View" aria-label="Player View" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          <button id="btnZoomSel" title="Zoom to selected token" aria-label="Zoom to selected token"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+          <button id="btnZoomIn" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="btnZoomOut" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+          <button id="btnFit" title="Fit to screen" aria-label="Fit to screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="9" y="9" width="6" height="6"/></svg></button>
+          <button id="btnFull" title="Full screen" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg></button>
+        </div>
+        <button id="btnExitFull" class="btn exitfull" hidden>Exit full screen</button>
+        <div id="toasts" class="toasts" aria-live="polite"></div>
+      </div>
+
+      <div class="below">
+        <div class="below-btns">
+          <button id="btnRestart" class="btn danger sm">Restart table</button>
+          <button id="btnLobby" class="btn sm">Back to lobby</button>
+          <button id="btnHelp" class="btn ghost sm">Help</button>
+        </div>
+        <div id="log" class="log" aria-label="Activity log"></div>
+      </div>
+    </section>
+
+    <div id="sideBack" class="sideback"></div>
+    <aside class="sidebar" id="sidebar" aria-label="Table panel">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="notes">Notes</button>
+        <button role="tab" data-tab="session">Session</button>
+        <button role="tab" data-tab="import">Import</button>
+        <button role="tab" data-tab="map">Map</button>
+        <button role="tab" data-tab="build">Build</button>
+        <button role="tab" data-tab="init">Initiative</button>
+        <button id="btnSideClose" class="side-close" aria-label="Close panel">✕</button>
+      </div>
+
+      <div class="pane" data-pane="notes">
+        <h2>Notes</h2>
+        <p class="sub">A personal notebook. Notes stay on this device and save with the table.</p>
+        <div id="notesList" class="notes"></div>
+        <form id="noteForm" class="note-form">
+          <input id="noteInput" type="text" maxlength="400" placeholder="Write a note to yourself" autocomplete="off">
+          <button class="btn gold sm" type="submit">Send</button>
+        </form>
+      </div>
+
+      <div class="pane" data-pane="session">
+        <h2>Session</h2>
+        <label class="field"><span>Display name</span>
+          <input id="nameInput" type="text" maxlength="30" autocomplete="off">
+        </label>
+        <p class="sub">The name is kept for future sessions.</p>
+        <label class="switch"><input id="fogToggle" type="checkbox"><span class="track"></span><span>Enforce fog of war</span></label>
+        <p class="sub">With fog on, Player View darkens every cell that no token can see. Walls and tokens block sight.</p>
+        <div class="stack">
+          <button id="btnClear" class="btn danger">Clear map</button>
+          <button id="btnEnd" class="btn">End session</button>
+          <button id="btnStart" class="btn gold" hidden>Start new session</button>
+        </div>
+      </div>
+
+      <div class="pane" data-pane="import">
+        <h2>Import characters</h2>
+        <p class="sub">Tap a portrait to place that character on the map.</p>
+        <div id="library"></div>
+        <h3>Custom characters</h3>
+        <p class="sub">One character per line. Every field after the name is optional.</p>
+        <pre class="fmt">Name | HP | Vision | Colour | Portrait address
+
+Mira the Bold | 32 | 12 | red
+Old Tom | 9
+Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
+        <p class="sub">A structured list also works: <code>[{"name":"Mira","hp":32,"vision":12,"color":"red","portrait":"","size":1}]</code></p>
+        <textarea id="customBox" rows="5" spellcheck="false" placeholder="Mira the Bold | 32 | 12 | red"></textarea>
+        <div id="customErr" class="err" hidden></div>
+        <button id="btnCustom" class="btn gold">Add to map</button>
+      </div>
+
+      <div class="pane" data-pane="map">
+        <h2>Map</h2>
+        <div id="mapPicker" class="map-picker"></div>
+        <h3>Upload your own map</h3>
+        <p class="sub">The image is centred and cropped to the board's proportions.</p>
+        <button id="btnUpload" class="btn">Choose an image</button>
+        <input id="fileMap" type="file" accept="image/*" hidden>
+        <h3>Import / Export scene</h3>
+        <p class="sub">Files download to this device and are read from this device. Nothing is uploaded.</p>
+        <label class="field"><span>Export format</span>
+          <select id="exportFmt">
+            <option value="native">Battle-Map-Forge (.json), complete table</option>
+            <option value="uvtt">Universal VTT (.uvtt)</option>
+            <option value="foundry">Foundry VTT scene (.json)</option>
+          </select>
+        </label>
+        <div class="stack">
+          <button id="btnExport" class="btn gold">Export scene file</button>
+          <button id="btnPng" class="btn">Export PNG snapshot</button>
+          <button id="btnArt" class="btn">Export map art (PNG)</button>
+          <button id="btnImportScene" class="btn">Import scene file</button>
+        </div>
+        <input id="fileScene" type="file" accept=".json,.uvtt,.df2vtt,.dd2vtt,application/json" hidden>
+        <div id="ioMsg" class="io-msg" hidden></div>
+      </div>
+
+      <div class="pane" data-pane="build">
+        <h2>Build</h2>
+        <p class="sub">Paint ground tiles and place objects on any map. Start from the plain Dungeon grid to design a map from scratch.</p>
+        <div class="tool-row">
+          <button id="btnToolSelect" class="btn sm">Select</button>
+          <button id="btnToolErase" class="btn sm">Erase tiles</button>
+          <button id="btnUndo" class="btn sm" disabled>Undo</button>
+          <button id="btnRedo" class="btn sm" disabled>Redo</button>
+        </div>
+        <div id="buildNow" class="build-now"></div>
+        <h3>Ground tiles</h3>
+        <p class="sub">Pick a tile, then drag across the map to paint.</p>
+        <div id="tilePalette" class="pal"></div>
+        <label class="field"><span>Brush size</span>
+          <select id="brushSize">
+            <option value="1">1 cell</option>
+            <option value="2">2 × 2 cells</option>
+            <option value="3">3 × 3 cells</option>
+            <option value="5">5 × 5 cells</option>
+          </select>
+        </label>
+        <div class="tool-row">
+          <button id="btnFill" class="btn sm">Fill board with tile</button>
+          <button id="btnClearTiles" class="btn danger sm">Clear tiles</button>
+        </div>
+        <h3>Objects</h3>
+        <p class="sub">Pick an object, then click the map to place it. Objects can sit on top of each other.</p>
+        <div id="objPalette"></div>
+        <label class="switch small"><input id="optSeveral" type="checkbox"><span class="track"></span><span>Keep placing the picked object</span></label>
+        <label class="switch small"><input id="optSnap" type="checkbox" checked><span class="track"></span><span>Snap to half cells</span></label>
+        <label class="switch small"><input id="optKeep" type="checkbox" checked><span class="track"></span><span>Keep proportions when resizing</span></label>
+        <h3>Selected object</h3>
+        <div id="propName" class="sub">No object selected. Use Select, then click an object on the map.</div>
+        <div class="tool-row" id="propActions">
+          <button data-act="rotl" class="btn sm">Rotate left</button>
+          <button data-act="rotr" class="btn sm">Rotate right</button>
+          <button data-act="flip" class="btn sm">Flip</button>
+          <button data-act="front" class="btn sm">To front</button>
+          <button data-act="back" class="btn sm">To back</button>
+          <button data-act="dup" class="btn sm">Duplicate</button>
+          <button data-act="del" class="btn danger sm">Delete</button>
+        </div>
+        <h3>Your own tiles and objects</h3>
+        <p class="sub">Images are read from this device and saved with the table. A tile image is cropped square. An object image keeps its shape and transparency.</p>
+        <div class="tool-row">
+          <button id="btnAddTile" class="btn sm">Import tile images</button>
+          <button id="btnAddObj" class="btn sm">Import object images</button>
+        </div>
+        <input id="fileTile" type="file" accept="image/*" multiple hidden>
+        <input id="fileObj" type="file" accept="image/*" multiple hidden>
+        <div class="stack">
+          <button id="btnClearProps" class="btn danger">Remove all objects</button>
+        </div>
+      </div>
+
+      <div class="pane" data-pane="init">
+        <h2>Initiative</h2>
+        <div class="now-bar"><span id="nowText">No one in the tracker</span><button id="btnNext" class="btn gold sm">Next</button></div>
+        <div class="init-add">
+          <select id="initSelect" aria-label="Token to add"></select>
+          <button id="btnInitAdd" class="btn sm">Add</button>
+        </div>
+        <label class="switch small"><input id="initAsc" type="checkbox"><span class="track"></span><span>Lowest roll first</span></label>
+        <div id="initList" class="init-list"></div>
+      </div>
+    </aside>
+  </div>
+  <button id="fab" class="fab" aria-label="Open panel"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+</div>
+
+<!-- Dialogs -->
+<div id="modalBack" class="modal-back" hidden>
+  <div id="helpDlg" class="modal" role="dialog" aria-modal="true" aria-labelledby="helpTitle" hidden>
+    <h2 id="helpTitle">How it works</h2>
+    <div class="help-body">
+      <ul>
+        <li><b>The board.</b> The map is a grid of 22 columns and 17 rows. Columns are lettered A to V and rows are numbered 1 to 17.</li>
+        <li><b>Two ways to start.</b> A blank table opens an empty dungeon grid. The solo demo opens Meadow Clearing with five heroes placed.</li>
+        <li><b>Add tokens.</b> In the Import tab, tap a library portrait to place that character. Paste custom characters, one per line, to add many at once.</li>
+        <li><b>Move and resize.</b> Drag a token to move it. It snaps to the grid. Drag the handle at its bottom-right corner to resize it from 1 to 8 cells per side. Delete removes the token under the cursor.</li>
+        <li><b>Walls.</b> Switch to Walls mode and drag from one grid corner to another. Erase mode removes a wall with one click.</li>
+        <li><b>Maps.</b> In the Map tab, pick one of five built-in maps or upload an image from this device. Scene files can be exported and imported there too.</li>
+        <li><b>Build a map.</b> In the Build tab, pick a ground tile and drag to paint, or pick an object and click to place it. Use Select to move, resize, rotate or delete an object. Import your own tile and object images there.</li>
+        <li><b>Fog of war.</b> Turn on "Enforce fog of war" in the Session tab, then press the eye button to preview Player View. Select one token to see only what that token sees.</li>
+        <li><b>Initiative.</b> In the Initiative tab, add tokens, edit their rolls and press Next to advance the turn.</li>
+        <li><b>Getting around.</b> Drag empty space to pan. Use the mouse wheel, the + and − keys or a two-finger pinch to zoom. Press F to fit the map.</li>
+        <li><b>Saving.</b> The table saves on this device as you play. Continue restores it after a reload.</li>
+      </ul>
+    </div>
+    <div class="modal-actions"><button id="btnGotIt" class="btn gold">Got it</button></div>
+  </div>
+  <div id="confirmDlg" class="modal small" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" hidden>
+    <h2 id="confirmTitle">Are you sure?</h2>
+    <p id="confirmText"></p>
+    <div class="modal-actions">
+      <button id="btnConfirmNo" class="btn">Cancel</button>
+      <button id="btnConfirmYes" class="btn danger">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<script src="js/data.js"></script>
+<script src="js/maps.js"></script>
+<script src="js/kit.js"></script>
+<script src="js/io.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

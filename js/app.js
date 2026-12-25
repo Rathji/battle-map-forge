@@ -1,0 +1,1608 @@
+/* Battle-Map-Forge: table state, map rendering, input and panels. */
+(function (B) {
+  'use strict';
+  const U = B.util;
+  const $ = id => document.getElementById(id);
+  const SAVE_KEY = 'bmf.table.v1', NAME_KEY = 'bmf.name';
+  const MAX_WALLS = B.io.MAX_WALLS;
+  const HINTS = {
+    move: 'Drag a token to move it. Drag its corner handle to resize it. Drag empty space to pan.',
+    walls: 'Drag from one grid corner to another to draw a wall.',
+    erase: 'Click a wall to delete it.'
+  };
+
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { localStorage.setItem(k, v); },
+    del(k) { try { localStorage.removeItem(k); } catch (e) { /* storage unavailable */ } }
+  };
+
+  let S = null;            // the table
+  let active = false;      // true while the table screen is showing
+  let ver = 0;             // bumped on every table change; caches key off it
+  let playerName = (store.get(NAME_KEY) || '').trim() || 'Dungeon Master';
+  const ui = { mode: 'move', sel: null, hover: null, hoverWall: null, pv: false, tab: 'notes', psel: null, phover: null,
+    build: { tool: 'select', key: null, several: false, snap: true, keep: true, size: 1 } };
+  const K = B.kit;
+  const view = { x: 0, y: 0, z: 32 };
+  let cw = 1, ch = 1, dpr = 1, autoFit = true; // autoFit: refit on resize until the user pans or zooms
+  const wrap = $('mapWrap'), canvas = $('map'), ctx = canvas.getContext('2d');
+  const rpos = new Map();  // token id -> drawn position, which glides toward the grid position
+  const ptrs = new Map();
+  let gesture = null;
+  let bgImg = null;
+  const phone = window.matchMedia('(max-width: 860px)');
+
+  function blank() {
+    return { v: 1, cols: 22, rows: 17, tokens: [], walls: [], map: { id: 'dungeon', name: 'Dungeon', src: null }, fog: false, initCurrent: null, initAsc: false, notes: [], ended: false, log: [], tiles: {}, props: [], assets: [] };
+  }
+  const tok = id => (id && S ? S.tokens.find(t => t.id === id) : null) || null;
+
+  /* ---------- Saving ---------- */
+  let saveTimer = 0, saveWarned = false;
+  function save() { if (!S) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 200); }
+  function saveNow() {
+    clearTimeout(saveTimer); saveTimer = 0;
+    if (!S) return;
+    try { store.set(SAVE_KEY, JSON.stringify(S)); saveWarned = false; }
+    catch (e) {
+      if (!saveWarned) { saveWarned = true; toast('This device is out of storage, so the table was not saved. Export a scene file to keep it.', true); }
+    }
+  }
+  function readSave() {
+    try {
+      const o = JSON.parse(store.get(SAVE_KEY));
+      if (!o || !Array.isArray(o.tokens) || !Array.isArray(o.walls)) return null;
+      const b = blank(), cols = U.int(o.cols, B.io.MIN_SIDE, B.io.MAX_SIDE, 22), rows = U.int(o.rows, B.io.MIN_SIDE, B.io.MAX_SIDE, 17);
+      return Object.assign(b, o, {
+        cols, rows, tokens: o.tokens.map(t => U.token(t, cols, rows)),
+        map: o.map && o.map.id ? o.map : b.map,
+        notes: Array.isArray(o.notes) ? o.notes : [], log: Array.isArray(o.log) ? o.log : []
+      }, K.clean(o, cols, rows));
+    } catch (e) { return null; }
+  }
+  function changed() { ver++; save(); requestRender(); }
+
+  /* ---------- Toasts, dialogs, log ---------- */
+  function toast(msg, err) {
+    const box = $('toasts'), el = document.createElement('div');
+    el.className = 'toast' + (err ? ' err' : '');
+    el.textContent = msg;
+    box.appendChild(el);
+    while (box.children.length > 3) box.firstChild.remove();
+    setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 320); }, err ? 4200 : 2400);
+  }
+  let confirmDone = null;
+  function ask(text, yesLabel) {
+    return new Promise(res => {
+      if (confirmDone) confirmDone(false);
+      $('confirmText').textContent = text;
+      $('btnConfirmYes').textContent = yesLabel || 'Confirm';
+      $('helpDlg').hidden = true; $('confirmDlg').hidden = false; $('modalBack').hidden = false;
+      confirmDone = ok => { confirmDone = null; $('confirmDlg').hidden = true; $('modalBack').hidden = true; res(ok); };
+      $('btnConfirmNo').focus();
+    });
+  }
+  function openHelp() {
+    if (confirmDone) return;
+    $('confirmDlg').hidden = true; $('helpDlg').hidden = false; $('modalBack').hidden = false;
+    $('btnGotIt').focus();
+  }
+  function closeHelp() { $('helpDlg').hidden = true; $('modalBack').hidden = true; }
+  const modalOpen = () => !$('modalBack').hidden;
+
+  function log(text) {
+    S.log.push({ t: Date.now(), text });
+    if (S.log.length > 120) S.log.splice(0, S.log.length - 120);
+    save(); renderLog();
+  }
+  const hhmm = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  function renderLog() {
+    const el = $('log');
+    el.innerHTML = S.log.slice(-60).map(l => '<div><time>' + hhmm(l.t) + '</time>' + U.esc(l.text) + '</div>').join('') || '<div>The activity log is empty.</div>';
+    el.scrollTop = el.scrollHeight;
+  }
+  function canEdit() {
+    if (S.ended) { toast('The session has ended. Start a new session in the Session tab to edit the table.', true); return false; }
+    return true;
+  }
+
+  /* ---------- Images ---------- */
+  function loadImage(src, timeout) {
+    return new Promise((res, rej) => {
+      let done = false, timer = 0;
+      const finish = (ok, v) => { if (done) return; done = true; clearTimeout(timer); ok ? res(v) : rej(v); };
+      const attempt = cors => {
+        const img = new Image();
+        if (cors) img.crossOrigin = 'anonymous';
+        img.onload = () => (img.naturalWidth > 0 || /^data:image\/svg/i.test(src)) ? finish(true, img) : finish(false, new Error('empty image'));
+        img.onerror = () => cors ? attempt(false) : finish(false, new Error('image failed to load'));
+        img.src = src;
+      };
+      if (timeout) timer = setTimeout(() => finish(false, new Error('image timed out')), timeout);
+      attempt(/^(https?:)?\/\//i.test(src));
+    });
+  }
+  const imgCache = new Map();
+  function getImg(stored) {
+    const src = B.portraitSrc(stored);
+    if (!src) return null;
+    let e = imgCache.get(src);
+    if (!e) {
+      e = { img: null };
+      imgCache.set(src, e);
+      loadImage(src).then(i => { e.img = i; requestRender(); }, () => { /* the token falls back to its initial */ });
+    }
+    return e.img;
+  }
+  function refreshBg() {
+    bgImg = null;
+    const m = S.map;
+    if (m.id !== 'custom') bgImg = B.maps.canvas(m.id);
+    else if (m.src) {
+      const src = m.src;
+      loadImage(src).then(i => { if (S && S.map.src === src) { bgImg = i; requestRender(); } },
+        () => { if (S && S.map.src === src) toast('The map image could not be loaded. The plain grid is shown.', true); });
+    }
+    requestRender();
+  }
+
+  /* ---------- View ---------- */
+  const fitPad = () => (Math.min(cw, ch) < 520 ? 20 : 56); // wide screens leave room for the coordinate labels
+  function fitZ() { const p = fitPad(); return Math.max(4, Math.min((cw - p) / S.cols, (ch - p) / S.rows)); }
+  function zLimits() { const f = fitZ(); return [Math.max(3, f * 0.5), Math.max(160, f * 2)]; }
+  function clampView() {
+    const m = 60;
+    view.x = U.clamp(view.x, m - S.cols * view.z, cw - m);
+    view.y = U.clamp(view.y, m - S.rows * view.z, ch - m);
+  }
+  function fit() {
+    view.z = fitZ();
+    const off = fitPad() > 20 ? 6 : 0;
+    view.x = (cw - S.cols * view.z) / 2 + off; view.y = (ch - S.rows * view.z) / 2 + off;
+    autoFit = true; requestRender();
+  }
+  function zoomAt(sx, sy, factor) {
+    const lim = zLimits(), nz = U.clamp(view.z * factor, lim[0], lim[1]);
+    const wx = (sx - view.x) / view.z, wy = (sy - view.y) / view.z;
+    view.z = nz; view.x = sx - wx * nz; view.y = sy - wy * nz;
+    autoFit = false; clampView(); requestRender();
+  }
+  function zoomToSelected() {
+    const t = tok(ui.sel);
+    if (!t) { toast('Select a token first.', true); return; }
+    const lim = zLimits();
+    view.z = U.clamp(Math.min(cw, ch) / (Math.max(t.w, t.h) + 6), lim[0], lim[1]);
+    view.x = cw / 2 - (t.x + t.w / 2) * view.z; view.y = ch / 2 - (t.y + t.h / 2) * view.z;
+    autoFit = false; clampView(); requestRender();
+  }
+  function resize() {
+    if (!active) return;
+    const r = wrap.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return;
+    const ow = cw, oh = ch;
+    dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    cw = r.width; ch = r.height;
+    canvas.width = Math.round(cw * dpr); canvas.height = Math.round(ch * dpr);
+    if (autoFit) fit();
+    else { view.x += (cw - ow) / 2; view.y += (ch - oh) / 2; clampView(); }
+    requestRender();
+  }
+
+  /* ---------- Caches derived from the table ---------- */
+  let orderVer = -1, order = [];
+  function drawOrder() {
+    if (orderVer !== ver) { order = S.tokens.slice().sort((a, b) => b.w * b.h - a.w * a.h); orderVer = ver; }
+    return order;
+  }
+  let labVer = -1, labPos = new Map();
+  /* A label sits under its token, or above it when the row underneath holds a token or another label. */
+  function labelPlacement() {
+    if (labVer === ver) return labPos;
+    labVer = ver; labPos = new Map();
+    const C = S.cols, R = S.rows, occ = new Uint8Array(C * R), lab = new Uint8Array(C * R);
+    for (const t of S.tokens) for (let y = t.y; y < t.y + t.h; y++) for (let x = t.x; x < t.x + t.w; x++) occ[y * C + x] = 1;
+    const free = (t, row) => {
+      if (row < 0 || row >= R) return false;
+      for (let x = t.x; x < t.x + t.w; x++) if (occ[row * C + x] || lab[row * C + x]) return false;
+      return true;
+    };
+    for (const t of drawOrder()) {
+      let row = t.y + t.h, above = false;
+      if (!free(t, row) && free(t, t.y - 1)) { above = true; row = t.y - 1; }
+      if (row >= 0 && row < R) for (let x = t.x; x < t.x + t.w; x++) lab[row * C + x] = 1;
+      labPos.set(t.id, above);
+    }
+    return labPos;
+  }
+
+  /* ---------- Fog of war ---------- */
+  /* ---------- Map building: ground tiles and objects ---------- */
+  const hasDesign = s => s.props.length > 0 || Object.keys(s.tiles).length > 0;
+  const prop = id => (id && S ? S.props.find(p => p.id === id) : null) || null;
+  const asset = k => (typeof k === 'string' && k.indexOf('a:') === 0 && S ? S.assets.find(a => a.id === k.slice(2)) : null) || null;
+  const propName = p => { const a = asset(p.k), o = K.obj(p.k); return a ? a.name : o ? o.name : 'Object'; };
+  const bmpCache = new Map(); // tile or object key -> picture, null while it loads
+  let tileLayer = null, tileDirty = true, undo = [], redo = [], palReady = false;
+
+  function bitmap(k) {
+    if (bmpCache.has(k)) return bmpCache.get(k);
+    const a = asset(k), o = a ? null : K.obj(k), src = a ? a.src : o ? K.objSrc(k) : '';
+    if (!src) return null;
+    bmpCache.set(k, null);
+    loadImage(src).then(img => {
+      let out = img;
+      if (o) { // draw the SVG once, so later frames copy pixels
+        const sc = Math.min(160, 640 / Math.max(o.w, o.h)), cv = document.createElement('canvas');
+        cv.width = Math.round(o.w * sc); cv.height = Math.round(o.h * sc);
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        out = cv;
+      }
+      bmpCache.set(k, out); tileDirty = true; requestRender();
+    }, () => { /* the object stays undrawn */ });
+    return null;
+  }
+  function buildTileLayer() {
+    tileDirty = false;
+    const keys = Object.keys(S.tiles);
+    if (!keys.length) { tileLayer = null; return; }
+    const px = S.cols * S.rows > 2500 ? 32 : K.TPX, w = S.cols * px, h = S.rows * px, T = K.TPX;
+    if (!tileLayer) tileLayer = document.createElement('canvas');
+    if (tileLayer.width !== w || tileLayer.height !== h) { tileLayer.width = w; tileLayer.height = h; }
+    const c = tileLayer.getContext('2d');
+    c.clearRect(0, 0, w, h);
+    for (const key of keys) {
+      const i = key.indexOf(','), x = +key.slice(0, i), y = +key.slice(i + 1), k = S.tiles[key];
+      if (K.isTile(k)) c.drawImage(K.tileCanvas(k), (x % K.P) * T, (y % K.P) * T, T, T, x * px, y * px, px, px);
+      else { const b = bitmap(k); if (b) c.drawImage(b, x * px, y * px, px, px); }
+    }
+  }
+  function drawTiles(c, z) {
+    if (tileDirty) buildTileLayer();
+    if (!tileLayer) return;
+    c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+    c.drawImage(tileLayer, 0, 0, S.cols * z, S.rows * z);
+  }
+  function drawProps(c, z, screen) {
+    for (const p of S.props) {
+      const b = bitmap(p.k);
+      if (!b) continue;
+      if (screen) {
+        const rad = Math.hypot(p.w, p.h) / 2;
+        if ((p.x + rad) * z < -view.x || (p.y + rad) * z < -view.y || (p.x - rad) * z > cw - view.x || (p.y - rad) * z > ch - view.y) continue;
+      }
+      c.save(); c.translate(p.x * z, p.y * z);
+      if (p.r) c.rotate(p.r * Math.PI / 180);
+      if (p.fx) c.scale(-1, 1);
+      try { c.drawImage(b, -p.w * z / 2, -p.h * z / 2, p.w * z, p.h * z); } catch (e) { /* broken image */ }
+      c.restore();
+    }
+  }
+  /* An object's own frame: origin at its centre, turned with it. */
+  function toLocal(p, w) {
+    const a = -p.r * Math.PI / 180, dx = w.x - p.x, dy = w.y - p.y, cs = Math.cos(a), sn = Math.sin(a);
+    return { x: dx * cs - dy * sn, y: dx * sn + dy * cs };
+  }
+  function toWorld(p, lx, ly) {
+    const a = p.r * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a);
+    return { x: p.x + lx * cs - ly * sn, y: p.y + lx * sn + ly * cs };
+  }
+  function hitProp(w) {
+    const m = 7 / view.z;
+    for (let i = S.props.length - 1; i >= 0; i--) {
+      const p = S.props[i], l = toLocal(p, w);
+      if (Math.abs(l.x) <= Math.max(p.w / 2, m) && Math.abs(l.y) <= Math.max(p.h / 2, m)) return p;
+    }
+    return null;
+  }
+  function hitPropHandle(w, touch) {
+    const p = prop(ui.psel);
+    if (!p) return null;
+    const l = toLocal(p, w), r = Math.max(0.12, (touch ? 18 : 10) / view.z);
+    return Math.abs(l.x - p.w / 2) <= r && Math.abs(l.y - p.h / 2) <= r ? p : null;
+  }
+  /* With snapping on, the object's edges land on half cells. A diagonal object snaps by its centre. */
+  function snapCentre(p) {
+    if (ui.build.snap) {
+      const diag = p.r % 90 !== 0, side = p.r % 180 === 90;
+      const ew = diag ? 0 : side ? p.h : p.w, eh = diag ? 0 : side ? p.w : p.h;
+      p.x = Math.round((p.x - ew / 2) * 2) / 2 + ew / 2; p.y = Math.round((p.y - eh / 2) * 2) / 2 + eh / 2;
+    }
+    p.x = U.clamp(p.x, 0, S.cols); p.y = U.clamp(p.y, 0, S.rows);
+  }
+
+  const designSnap = () => JSON.stringify({ tiles: S.tiles, props: S.props });
+  function pushUndo() { undo.push(designSnap()); if (undo.length > 60) undo.shift(); redo = []; }
+  function designChanged() { tileDirty = true; changed(); renderBuildState(); }
+  function stepHistory(from, to) {
+    if (!from.length || !canEdit()) return;
+    cancelGesture();
+    to.push(designSnap());
+    const o = JSON.parse(from.pop());
+    S.tiles = o.tiles; S.props = o.props;
+    if (!prop(ui.psel)) ui.psel = null;
+    ui.phover = null;
+    designChanged();
+  }
+  function resetDesign() {
+    undo = []; redo = []; tileDirty = true; tileLayer = null; ui.psel = null; ui.phover = null;
+    for (const k of [...bmpCache.keys()]) if (k.indexOf('a:') === 0) bmpCache.delete(k);
+    if (asset(ui.build.key) === null && ui.build.key && ui.build.key.indexOf('a:') === 0) { ui.build.tool = 'select'; ui.build.key = null; }
+    palReady = false;
+    if (ui.tab === 'build' || ui.mode === 'build') ensurePalettes();
+  }
+
+  function paintCells(g, w) {
+    const n = ui.build.size, k = ui.build.tool === 'erase' ? null : ui.build.key;
+    const cx = Math.floor(w.x), cy = Math.floor(w.y), x0 = g.lx == null ? cx : g.lx, y0 = g.ly == null ? cy : g.ly;
+    const steps = Math.max(1, Math.abs(cx - x0), Math.abs(cy - y0)), off = (n - 1) >> 1;
+    let dirty = false;
+    for (let s = 1; s <= steps; s++) {
+      const px = Math.round(x0 + (cx - x0) * s / steps) - off, py = Math.round(y0 + (cy - y0) * s / steps) - off;
+      for (let yy = py; yy < py + n; yy++) for (let xx = px; xx < px + n; xx++) {
+        if (xx < 0 || yy < 0 || xx >= S.cols || yy >= S.rows) continue;
+        const key = xx + ',' + yy;
+        if (k ? S.tiles[key] === k : !(key in S.tiles)) continue;
+        if (!dirty && !g.dirty) pushUndo();
+        if (k) S.tiles[key] = k; else delete S.tiles[key];
+        dirty = true;
+      }
+    }
+    g.lx = cx; g.ly = cy;
+    if (dirty) { g.dirty = true; tileDirty = true; requestRender(); }
+  }
+  function placeObject(w) {
+    const k = ui.build.key, d = asset(k) || K.obj(k);
+    if (!d) return;
+    if (S.props.length >= K.MAX_PROPS) { toast('The map already holds ' + K.MAX_PROPS + ' objects. Remove one to place another.', true); return; }
+    pushUndo();
+    const p = { id: U.uid(), k, x: w.x, y: w.y, w: d.w, h: d.h, r: 0, fx: false };
+    snapCentre(p); S.props.push(p); ui.psel = p.id;
+    if (!ui.build.several) setTool('select');
+    designChanged(); log('You placed ' + d.name + ' on the map');
+  }
+  function propAct(act) {
+    const p = prop(ui.psel);
+    if (!p || !canEdit()) return;
+    pushUndo();
+    if (act === 'rotl' || act === 'rotr') p.r = ((p.r + (act === 'rotr' ? 45 : -45)) % 360 + 360) % 360;
+    else if (act === 'flip') p.fx = !p.fx;
+    else if (act === 'front' || act === 'back') { S.props = S.props.filter(x => x !== p); if (act === 'front') S.props.push(p); else S.props.unshift(p); }
+    else if (act === 'dup') {
+      if (S.props.length >= K.MAX_PROPS) { undo.pop(); toast('The map already holds ' + K.MAX_PROPS + ' objects.', true); return; }
+      const c = Object.assign({}, p, { id: U.uid(), x: U.clamp(p.x + 0.5, 0, S.cols), y: U.clamp(p.y + 0.5, 0, S.rows) });
+      S.props.push(c); ui.psel = c.id;
+    } else if (act === 'del') { S.props = S.props.filter(x => x !== p); ui.psel = null; ui.phover = null; log('You removed ' + propName(p)); }
+    designChanged();
+  }
+  /* Finishes a paint, object-move or object-resize gesture. Returns false for any other gesture. */
+  function endDesign(g, cancelled) {
+    if (g.type === 'paint') {
+      if (g.dirty) { changed(); renderBuildState(); log(ui.build.tool === 'erase' ? 'You erased ground tiles' : 'You painted ground tiles'); }
+      return true;
+    }
+    if (g.type !== 'pdrag' && g.type !== 'presize') return false;
+    const q = prop(g.prop);
+    if (q && g.done) {
+      if (cancelled) { Object.assign(q, g.o); undo.pop(); } else changed();
+      renderBuildState();
+    }
+    return true;
+  }
+  async function importAssets(files, kind) {
+    if (!canEdit()) return;
+    let added = 0, bad = 0, full = false;
+    for (const f of [...files]) {
+      if (!S) return;
+      if (S.assets.length >= K.MAX_ASSETS) { full = true; break; }
+      if (!/^image\//.test(f.type)) { bad++; continue; }
+      const url = URL.createObjectURL(f);
+      try {
+        const img = await loadImage(url), iw = img.naturalWidth || 256, ih = img.naturalHeight || 256, cv = document.createElement('canvas');
+        let w = 1, h = 1;
+        if (kind === 'tile') {
+          const sq = Math.min(iw, ih);
+          cv.width = cv.height = 128;
+          cv.getContext('2d').drawImage(img, (iw - sq) / 2, (ih - sq) / 2, sq, sq, 0, 0, 128, 128);
+        } else {
+          const k = Math.min(1, 320 / Math.max(iw, ih));
+          cv.width = Math.max(1, Math.round(iw * k)); cv.height = Math.max(1, Math.round(ih * k));
+          cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+          if (iw >= ih) h = Math.max(K.MIN_SIZE, ih / iw); else w = Math.max(K.MIN_SIZE, iw / ih);
+        }
+        const src = cv.toDataURL('image/webp', 0.88);
+        if (!S) return;
+        S.assets.push({ id: U.uid(), kind, name: f.name.replace(/\.[^.]+$/, '').slice(0, 40) || 'Imported', src, w, h });
+        added++;
+      } catch (e) { bad++; }
+      URL.revokeObjectURL(url);
+    }
+    const what = kind === 'tile' ? 'tile' : 'object';
+    if (added) { changed(); palReady = false; ensurePalettes(); toast(added + ' ' + what + (added === 1 ? '' : 's') + ' imported. Pick ' + (added === 1 ? 'it' : 'one') + ' from the palette.'); log('You imported ' + added + ' ' + what + ' image' + (added === 1 ? '' : 's')); }
+    if (bad) toast(bad + ' file' + (bad === 1 ? ' was' : 's were') + ' not a readable image. Use PNG, JPEG or WebP pictures.', true);
+    if (full) toast('A table holds up to ' + K.MAX_ASSETS + ' imported images. Remove one to import another.', true);
+  }
+  async function removeAsset(id) {
+    const a = S.assets.find(x => x.id === id), k = 'a:' + id;
+    if (!a || !canEdit()) return;
+    const uses = S.props.filter(p => p.k === k).length + Object.keys(S.tiles).filter(c => S.tiles[c] === k).length;
+    if (uses && !(await ask('"' + a.name + '" is used ' + uses + ' time' + (uses === 1 ? '' : 's') + ' on this map. Removing it also removes those.', 'Remove it'))) return;
+    if (!S) return;
+    S.props = S.props.filter(p => p.k !== k);
+    for (const c of Object.keys(S.tiles)) if (S.tiles[c] === k) delete S.tiles[c];
+    S.assets = S.assets.filter(x => x !== a);
+    undo = []; redo = []; bmpCache.delete(k);
+    if (!prop(ui.psel)) ui.psel = null;
+    if (ui.build.key === k) { ui.build.tool = 'select'; ui.build.key = null; }
+    palReady = false; ensurePalettes(); designChanged();
+  }
+
+  function ensurePalettes() {
+    if (!palReady && S) {
+      palReady = true;
+      const item = (cls, tool, k, name, src, rm) => '<button class="pal-item ' + cls + '" data-tool="' + tool + '" data-key="' + U.esc(k) + '" title="' + U.esc(name) + '"><img alt="" src="' + U.esc(src) + '"><span>' + U.esc(name) + '</span>' +
+        (rm ? '<b class="rm" data-rm="' + U.esc(rm) + '" title="Remove this image from the table">✕</b>' : '') + '</button>';
+      $('tilePalette').innerHTML = K.tiles.map(t => item('tile', 'tile', t.key, t.name, K.tileThumb(t.key))).join('') +
+        S.assets.filter(a => a.kind === 'tile').map(a => item('tile', 'tile', 'a:' + a.id, a.name, a.src, a.id)).join('');
+      const own = S.assets.filter(a => a.kind === 'object');
+      $('objPalette').innerHTML = K.groups.map(g => '<div class="lib-title">' + U.esc(g.title) + '</div><div class="pal">' + g.items.map(o => item('obj', 'object', o.key, o.name, K.objSrc(o.key))).join('') + '</div>').join('') +
+        (own.length ? '<div class="lib-title">Imported</div><div class="pal">' + own.map(a => item('obj', 'object', 'a:' + a.id, a.name, a.src, a.id)).join('') + '</div>' : '');
+    }
+    renderBuildState();
+  }
+  function buildHint() {
+    const b = ui.build, d = b.tool === 'object' ? asset(b.key) || K.obj(b.key) : b.tool === 'tile' ? asset(b.key) || K.tiles.find(t => t.key === b.key) : null;
+    if (b.tool === 'tile') return 'Drag across the map to paint ' + (d ? d.name : 'the tile') + '. Right-drag or use two fingers to pan.';
+    if (b.tool === 'erase') return 'Drag across the map to erase painted tiles. Right-drag or use two fingers to pan.';
+    if (b.tool === 'object') return 'Click the map to place ' + (d ? d.name : 'the object') + '.';
+    return 'Click an object to select it. Drag it to move it, drag its corner handle to resize it. R rotates, Delete removes.';
+  }
+  function renderBuildState() {
+    if (!S) return;
+    const b = ui.build, p = prop(ui.psel);
+    $('btnToolSelect').classList.toggle('on', b.tool === 'select');
+    $('btnToolErase').classList.toggle('on', b.tool === 'erase');
+    $('btnUndo').disabled = !undo.length; $('btnRedo').disabled = !redo.length;
+    $('buildNow').textContent = ui.mode === 'build' ? buildHint() : 'Pick a tile or an object to start building.';
+    $('propName').textContent = p ? propName(p) + ', ' + (Math.round(p.w * 100) / 100) + ' × ' + (Math.round(p.h * 100) / 100) + ' cells, turned ' + p.r + '°' : 'No object selected. Use Select, then click an object on the map.';
+    for (const btn of $('propActions').children) btn.disabled = !p;
+    document.querySelectorAll('.pal-item').forEach(el => el.classList.toggle('on', ui.mode === 'build' && el.dataset.tool === b.tool && el.dataset.key === b.key));
+    if (ui.mode === 'build') $('modeHint').textContent = buildHint();
+  }
+  function setTool(tool, key) {
+    ui.build.tool = tool; ui.build.key = key || null;
+    if (tool !== 'select') ui.psel = null;
+    ui.phover = null;
+    renderBuildState(); requestRender();
+  }
+  function pickTool(tool, key) {
+    if (!canEdit()) return;
+    cancelGesture();
+    setTool(tool, key);
+    if (ui.mode !== 'build') setMode('build');
+    setCursor(tool === 'select' ? 'default' : 'crosshair');
+    if (phone.matches) openSide(false);
+  }
+  function selectProp(id) { if (ui.psel !== id) { ui.psel = id; renderBuildState(); requestRender(); } }
+
+  const fogActive = () => S.fog && ui.pv;
+  let fogKey = '', fogVis = null, fogMask = null;
+  const FOG_PX = 8, FOG_MARGIN = 2;
+
+  function computeVisible(viewers) {
+    const C = S.cols, R = S.rows, vis = new Uint8Array(C * R), occ = new Int32Array(C * R).fill(-1);
+    S.tokens.forEach((t, i) => { for (let y = t.y; y < t.y + t.h; y++) for (let x = t.x; x < t.x + t.w; x++) occ[y * C + x] = i; });
+    const walls = S.walls, n = walls.length;
+    const blocked = (ax, ay, bx, by, self, target) => {
+      const minX = Math.min(ax, bx), maxX = Math.max(ax, bx), minY = Math.min(ay, by), maxY = Math.max(ay, by);
+      const rx = bx - ax, ry = by - ay;
+      for (let i = 0; i < n; i++) {
+        const w = walls[i];
+        if ((w.x1 < minX && w.x2 < minX) || (w.x1 > maxX && w.x2 > maxX) || (w.y1 < minY && w.y2 < minY) || (w.y1 > maxY && w.y2 > maxY)) continue;
+        const sx = w.x2 - w.x1, sy = w.y2 - w.y1, d = rx * sy - ry * sx;
+        if (Math.abs(d) < 1e-9) continue;
+        const s = ((w.x1 - ax) * sy - (w.y1 - ay) * sx) / d, u = ((w.x1 - ax) * ry - (w.y1 - ay) * rx) / d;
+        if (s > 1e-6 && s < 1 - 1e-6 && u >= -1e-6 && u <= 1 + 1e-6) return true;
+      }
+      const len = Math.hypot(rx, ry), steps = Math.ceil(len * 4), targetTok = occ[target];
+      for (let i = 1; i < steps; i++) {
+        const ci = Math.floor(ay + ry * i / steps) * C + Math.floor(ax + rx * i / steps);
+        if (ci === target) break;
+        const o = occ[ci];
+        if (o >= 0 && o !== self && o !== targetTok) return true;
+      }
+      return false;
+    };
+    for (const t of viewers) {
+      const self = S.tokens.indexOf(t), cx = t.x + t.w / 2, cy = t.y + t.h / 2, rad = t.vision + Math.max(t.w, t.h) / 2;
+      for (let y = t.y; y < t.y + t.h; y++) for (let x = t.x; x < t.x + t.w; x++) vis[y * C + x] = 1;
+      const y0 = Math.max(0, Math.floor(cy - rad)), y1 = Math.min(R - 1, Math.ceil(cy + rad));
+      const x0 = Math.max(0, Math.floor(cx - rad)), x1 = Math.min(C - 1, Math.ceil(cx + rad));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const idx = y * C + x;
+        if (vis[idx]) continue;
+        const px = x + 0.5, py = y + 0.5;
+        if ((px - cx) * (px - cx) + (py - cy) * (py - cy) > rad * rad) continue;
+        if (!blocked(cx, cy, px, py, self, idx)) vis[idx] = 1;
+      }
+    }
+    return vis;
+  }
+  function buildMask(vis) {
+    const C = S.cols, R = S.rows, P = FOG_PX, M = FOG_MARGIN;
+    const m = document.createElement('canvas');
+    m.width = (C + 2 * M) * P; m.height = (R + 2 * M) * P;
+    const c = m.getContext('2d');
+    c.fillStyle = 'rgba(5,3,10,0.95)'; c.fillRect(0, 0, m.width, m.height);
+    for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) if (vis[y * C + x]) c.clearRect((x + M) * P, (y + M) * P, P, P);
+    if (!('filter' in c)) return m;
+    const b = document.createElement('canvas');
+    b.width = m.width; b.height = m.height;
+    const bc = b.getContext('2d');
+    bc.filter = 'blur(3px)'; bc.drawImage(m, 0, 0);
+    return b;
+  }
+  function visible() {
+    const sel = tok(ui.sel), key = ver + '|' + (sel ? sel.id : '');
+    if (key !== fogKey) { fogKey = key; fogVis = computeVisible(sel ? [sel] : S.tokens); fogMask = buildMask(fogVis); }
+    return fogVis;
+  }
+  function tokVisible(t, vis) {
+    for (let y = t.y; y < t.y + t.h; y++) for (let x = t.x; x < t.x + t.w; x++) if (vis[y * S.cols + x]) return true;
+    return false;
+  }
+
+  /* ---------- Drawing ---------- */
+  function rr(c, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    c.beginPath();
+    c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+  }
+  let grainCv = null;
+  function grain() {
+    if (grainCv) return grainCv;
+    grainCv = document.createElement('canvas'); grainCv.width = grainCv.height = 128;
+    const x = grainCv.getContext('2d'), im = x.createImageData(128, 128);
+    for (let i = 0; i < 128 * 128; i++) {
+      const v = Math.random() < 0.5 ? 60 : 255;
+      im.data[i * 4] = v; im.data[i * 4 + 1] = v * 0.9; im.data[i * 4 + 2] = v * 0.7; im.data[i * 4 + 3] = Math.random() * 26;
+    }
+    x.putImageData(im, 0, 0);
+    return grainCv;
+  }
+  function drawBackground(c, z) {
+    const W = S.cols * z, H = S.rows * z;
+    if (bgImg) {
+      const iw = bgImg.naturalWidth || bgImg.width, ih = bgImg.naturalHeight || bgImg.height, a = W / H;
+      let sw = iw, sh = ih;
+      if (iw / ih > a) sw = ih * a; else sh = iw / a;
+      c.imageSmoothingEnabled = true; c.imageSmoothingQuality = 'high';
+      c.drawImage(bgImg, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, W, H);
+    } else {
+      c.fillStyle = B.maps.parchment; c.fillRect(0, 0, W, H);
+      c.fillStyle = c.createPattern(grain(), 'repeat'); c.fillRect(0, 0, W, H);
+      const g = c.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
+      g.addColorStop(0, 'rgba(90,60,20,0)'); g.addColorStop(1, 'rgba(90,60,20,.22)');
+      c.fillStyle = g; c.fillRect(0, 0, W, H);
+    }
+  }
+  function drawGrid(c, z) {
+    const C = S.cols, R = S.rows, W = C * z, H = R * z, onImg = !!bgImg;
+    const lines = major => {
+      c.beginPath();
+      for (let x = 1; x < C; x++) if ((x % 5 === 0) === major) { c.moveTo(x * z, 0); c.lineTo(x * z, H); }
+      for (let y = 1; y < R; y++) if ((y % 5 === 0) === major) { c.moveTo(0, y * z); c.lineTo(W, y * z); }
+      c.stroke();
+    };
+    if (z >= 7) { c.lineWidth = 1; c.strokeStyle = onImg ? 'rgba(0,0,0,.26)' : 'rgba(84,58,28,.32)'; lines(false); }
+    c.lineWidth = z >= 20 ? 1.8 : 1.2; c.strokeStyle = onImg ? 'rgba(0,0,0,.55)' : 'rgba(84,58,28,.75)'; lines(true);
+    c.lineWidth = 2; c.strokeStyle = onImg ? 'rgba(0,0,0,.8)' : 'rgba(64,42,18,.9)'; c.strokeRect(0, 0, W, H);
+  }
+  function colName(i) {
+    let s = ''; i++;
+    while (i > 0) { i--; s = String.fromCharCode(65 + i % 26) + s; i = Math.floor(i / 26); }
+    return s;
+  }
+  function drawCoords(c, z) {
+    const fs = U.clamp(z * 0.3, 10, 14);
+    c.font = '600 ' + fs + 'px system-ui, sans-serif'; c.fillStyle = 'rgba(226,194,87,.85)';
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    for (let x = 0; x < S.cols; x++) c.fillText(colName(x), (x + 0.5) * z, -7);
+    c.textAlign = 'right'; c.textBaseline = 'middle';
+    for (let y = 0; y < S.rows; y++) c.fillText(String(y + 1), -8, (y + 0.5) * z);
+  }
+  function drawWalls(c, z) {
+    if (!S.walls.length) return;
+    const lw = Math.max(2.5, z * 0.14);
+    const path = (dx, dy) => { c.beginPath(); for (const w of S.walls) { c.moveTo(w.x1 * z + dx, w.y1 * z + dy); c.lineTo(w.x2 * z + dx, w.y2 * z + dy); } c.stroke(); };
+    c.lineCap = 'round'; c.lineWidth = lw;
+    c.strokeStyle = 'rgba(0,0,0,.42)'; path(lw * 0.3, lw * 0.45);
+    c.strokeStyle = '#3b2413'; path(0, 0);
+    c.lineCap = 'butt';
+  }
+  function drawToken(c, z, t, px, py, alpha) {
+    const w = t.w * z, h = t.h * z, p = Math.max(1, z * 0.06), r = Math.min(w, h) * 0.18;
+    const x = px + p, y = py + p, iw = w - 2 * p, ih = h - 2 * p;
+    c.globalAlpha = alpha;
+    c.fillStyle = 'rgba(0,0,0,.38)'; rr(c, x + z * 0.03, y + z * 0.08, iw, ih, r); c.fill();
+    c.fillStyle = '#1a1326'; rr(c, x, y, iw, ih, r); c.fill();
+    c.fillStyle = U.rgba(t.color, 0.3); c.fill();
+    const img = getImg(t.img);
+    if (img) {
+      const sw = img.naturalWidth || 128, sh = img.naturalHeight || 128, a = iw / ih;
+      let cwid = sw, chei = sh;
+      if (sw / sh > a) cwid = sh * a; else chei = sw / a;
+      c.save(); rr(c, x, y, iw, ih, r); c.clip();
+      try { c.drawImage(img, (sw - cwid) / 2, (sh - chei) / 2, cwid, chei, x, y, iw, ih); } catch (e) { /* broken image: keep the tint */ }
+      c.restore();
+    } else {
+      const cr = Math.min(iw, ih) * 0.36;
+      c.fillStyle = t.color; c.beginPath(); c.arc(x + iw / 2, y + ih / 2, cr, 0, Math.PI * 2); c.fill();
+      if (z >= 9) {
+        c.fillStyle = '#fff'; c.font = '700 ' + cr * 1.15 + 'px Georgia, serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillText((t.name.trim()[0] || '?').toUpperCase(), x + iw / 2, y + ih / 2 + cr * 0.06);
+      }
+    }
+    c.strokeStyle = t.color; c.lineWidth = Math.max(1.5, z * 0.07); rr(c, x, y, iw, ih, r); c.stroke();
+    c.globalAlpha = 1;
+  }
+  function drawLabel(c, z, t, px, py, above) {
+    if (z < 12) return;
+    const fs = U.clamp(z * 0.28, 8, 13);
+    c.font = '600 ' + fs + 'px system-ui, sans-serif';
+    const name = t.name.length > 14 ? t.name.slice(0, 13) + '…' : t.name, hp = t.hp > 0 ? ' ♥' + t.hp : '';
+    const nw = c.measureText(name).width, hw = hp ? c.measureText(hp).width : 0;
+    const w = nw + hw + fs, h = fs + 5, cx = px + t.w * z / 2, y = above ? py - h - 1 : py + t.h * z + 1;
+    c.fillStyle = 'rgba(12,8,18,.88)'; rr(c, cx - w / 2, y, w, h, h / 2); c.fill();
+    c.textAlign = 'left'; c.textBaseline = 'middle';
+    c.fillStyle = '#f1eaf8'; c.fillText(name, cx - w / 2 + fs / 2, y + h / 2 + 0.5);
+    if (hp) { c.fillStyle = '#ff9d8c'; c.fillText(hp, cx - w / 2 + fs / 2 + nw, y + h / 2 + 0.5); }
+  }
+
+  /* Draws the board in pixels at z per cell. screen adds DM overlays and, in Player View, fog. */
+  function drawScene(c, z, screen, ts) {
+    drawBackground(c, z);
+    drawTiles(c, z);
+    drawProps(c, z, screen);
+    drawGrid(c, z);
+    if (screen && z >= 20) drawCoords(c, z);
+    drawWalls(c, z);
+    const vis = screen && fogActive() ? visible() : null;
+    if (vis) {
+      c.save(); c.beginPath(); c.rect(0, 0, S.cols * z, S.rows * z); c.clip();
+      c.imageSmoothingEnabled = true;
+      c.drawImage(fogMask, -FOG_MARGIN * z, -FOG_MARGIN * z, (S.cols + 2 * FOG_MARGIN) * z, (S.rows + 2 * FOG_MARGIN) * z);
+      c.restore();
+    }
+    const g = screen ? gesture : null, dragId = g && g.type === 'drag' && g.moved ? g.tok : null;
+    const lab = labelPlacement(), list = drawOrder();
+    const vx0 = screen ? -view.x / z - 1 : -Infinity, vy0 = screen ? -view.y / z - 1 : -Infinity;
+    const vx1 = screen ? (cw - view.x) / z + 1 : Infinity, vy1 = screen ? (ch - view.y) / z + 1 : Infinity;
+    const shown = [];
+    for (const t of list) {
+      if (t.id === dragId || (vis && !tokVisible(t, vis))) continue;
+      const p = screen ? (rpos.get(t.id) || t) : t;
+      if (p.x > vx1 || p.y > vy1 || p.x + t.w < vx0 || p.y + t.h < vy0) continue;
+      shown.push(t, p);
+      drawToken(c, z, t, p.x * z, p.y * z, 1);
+    }
+    for (let i = 0; i < shown.length; i += 2) drawLabel(c, z, shown[i], shown[i + 1].x * z, shown[i + 1].y * z, lab.get(shown[i].id));
+    if (!screen) return;
+
+    const cur = tok(S.initCurrent);
+    if (cur && cur.id !== dragId && !(vis && !tokVisible(cur, vis))) {
+      const p = rpos.get(cur.id) || cur, k = (Math.sin(ts / 280) + 1) / 2, o = 2 + 3 * k;
+      c.strokeStyle = 'rgba(240,217,138,' + (0.45 + 0.55 * k) + ')'; c.lineWidth = 2 + 2 * k;
+      rr(c, p.x * z - o, p.y * z - o, cur.w * z + 2 * o, cur.h * z + 2 * o, z * 0.2 + o); c.stroke();
+      const fs = U.clamp(z * 0.42, 11, 24), my = p.y * z - (lab.get(cur.id) ? fs + 12 : 5) - 3 * k;
+      c.font = fs + 'px system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+      c.lineWidth = 3; c.strokeStyle = 'rgba(12,8,18,.9)'; c.strokeText('▼', (p.x + cur.w / 2) * z, my);
+      c.fillStyle = '#f0d98a'; c.fillText('▼', (p.x + cur.w / 2) * z, my);
+    }
+    const sel = tok(ui.sel);
+    if (sel && sel.id !== dragId && !(vis && !tokVisible(sel, vis))) {
+      const p = rpos.get(sel.id) || sel, x = p.x * z - 3, y = p.y * z - 3, w = sel.w * z + 6, h = sel.h * z + 6, b = Math.min(12, z * 0.3);
+      c.strokeStyle = '#f0d98a'; c.lineWidth = 1.5; c.setLineDash([6, 4]); c.strokeRect(x, y, w, h); c.setLineDash([]);
+      c.lineWidth = 3; c.beginPath();
+      c.moveTo(x, y + b); c.lineTo(x, y); c.lineTo(x + b, y);
+      c.moveTo(x + w - b, y); c.lineTo(x + w, y); c.lineTo(x + w, y + b);
+      c.moveTo(x + w, y + h - b); c.lineTo(x + w, y + h); c.lineTo(x + w - b, y + h);
+      c.moveTo(x + b, y + h); c.lineTo(x, y + h); c.lineTo(x, y + h - b);
+      c.stroke();
+    }
+    if (ui.mode === 'move' && !S.ended) {
+      const hov = tok(ui.hover);
+      for (const t of hov && hov !== sel ? [sel, hov] : [sel]) {
+        if (!t || t.id === dragId || (vis && !tokVisible(t, vis))) continue;
+        const p = rpos.get(t.id) || t, hs = Math.max(7, Math.min(12, z * 0.2));
+        c.fillStyle = '#f0d98a'; c.strokeStyle = '#1b1305'; c.lineWidth = 1.5;
+        rr(c, (p.x + t.w) * z - hs, (p.y + t.h) * z - hs, hs, hs, 2); c.fill(); c.stroke();
+      }
+    }
+    if (ui.mode === 'build') {
+      const ps = prop(ui.psel), ph = prop(ui.phover);
+      for (const q of ph && ph !== ps ? [ph, ps] : [ps]) {
+        if (!q) continue;
+        c.save(); c.translate(q.x * z, q.y * z); c.rotate(q.r * Math.PI / 180);
+        c.strokeStyle = q === ps ? '#f0d98a' : 'rgba(240,217,138,.55)'; c.lineWidth = 1.5;
+        if (q === ps) c.setLineDash([6, 4]);
+        c.strokeRect(-q.w * z / 2 - 2, -q.h * z / 2 - 2, q.w * z + 4, q.h * z + 4); c.setLineDash([]);
+        if (q === ps && !S.ended) {
+          const hs = Math.max(8, Math.min(12, z * 0.2));
+          c.fillStyle = '#f0d98a'; c.strokeStyle = '#1b1305';
+          rr(c, q.w * z / 2 - hs / 2, q.h * z / 2 - hs / 2, hs, hs, 2); c.fill(); c.stroke();
+        }
+        c.restore();
+      }
+    }
+    if (ui.mode === 'erase' && ui.hoverWall) {
+      const w = S.walls.find(w => w.id === ui.hoverWall);
+      if (w) {
+        c.lineCap = 'round'; c.strokeStyle = 'rgba(255,90,70,.9)'; c.lineWidth = Math.max(4, z * 0.2);
+        c.beginPath(); c.moveTo(w.x1 * z, w.y1 * z); c.lineTo(w.x2 * z, w.y2 * z); c.stroke(); c.lineCap = 'butt';
+      }
+    }
+    if (g && g.type === 'wall') {
+      c.strokeStyle = '#f0d98a'; c.lineWidth = Math.max(2.5, z * 0.1); c.setLineDash([8, 6]); c.lineCap = 'round';
+      c.beginPath(); c.moveTo(g.x1 * z, g.y1 * z); c.lineTo(g.x2 * z, g.y2 * z); c.stroke(); c.setLineDash([]); c.lineCap = 'butt';
+      c.fillStyle = '#f0d98a';
+      for (const q of [[g.x1, g.y1], [g.x2, g.y2]]) { c.beginPath(); c.arc(q[0] * z, q[1] * z, Math.max(3, z * 0.09), 0, Math.PI * 2); c.fill(); }
+    }
+    if (dragId) {
+      const t = tok(dragId);
+      if (t) {
+        const tx = U.clamp(Math.round(g.fx), 0, S.cols - t.w), ty = U.clamp(Math.round(g.fy), 0, S.rows - t.h);
+        c.fillStyle = U.rgba(t.color, 0.3); c.fillRect(tx * z, ty * z, t.w * z, t.h * z);
+        c.strokeStyle = U.rgba(t.color, 0.95); c.lineWidth = 2; c.setLineDash([5, 4]); c.strokeRect(tx * z + 1, ty * z + 1, t.w * z - 2, t.h * z - 2); c.setLineDash([]);
+        drawToken(c, z, t, g.fx * z, g.fy * z, 0.82);
+      }
+    }
+  }
+
+  let raf = 0;
+  function requestRender() { if (!raf && active) raf = requestAnimationFrame(frame); }
+  function frame(ts) {
+    raf = 0;
+    if (!active || !S) return;
+    let anim = false;
+    for (const t of S.tokens) {
+      const r = rpos.get(t.id);
+      if (!r) { rpos.set(t.id, { x: t.x, y: t.y }); continue; }
+      const dx = t.x - r.x, dy = t.y - r.y;
+      if (dx || dy) {
+        if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) { r.x = t.x; r.y = t.y; }
+        else { r.x += dx * 0.28; r.y += dy * 0.28; anim = true; }
+      }
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#08060d'; ctx.fillRect(0, 0, cw, ch);
+    ctx.setTransform(dpr, 0, 0, dpr, view.x * dpr, view.y * dpr);
+    drawScene(ctx, view.z, true, ts);
+    if (anim || tok(S.initCurrent)) requestRender();
+  }
+
+  /* ---------- Hit testing ---------- */
+  const sp = e => { const r = canvas.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const wp = p => ({ x: (p.x - view.x) / view.z, y: (p.y - view.y) / view.z });
+  function hitToken(w) {
+    const o = drawOrder(), vis = fogActive() ? visible() : null;
+    for (let i = o.length - 1; i >= 0; i--) {
+      const t = o[i];
+      if (w.x >= t.x && w.x < t.x + t.w && w.y >= t.y && w.y < t.y + t.h && !(vis && !tokVisible(t, vis))) return t;
+    }
+    return null;
+  }
+  function hitHandle(w, touch) {
+    const r = Math.max(0.22, (touch ? 18 : 11) / view.z);
+    for (const t of [tok(ui.sel), touch ? null : tok(ui.hover)]) {
+      if (!t) continue;
+      const hx = t.x + t.w, hy = t.y + t.h;
+      if (w.x >= hx - r && w.x <= hx + r * 0.3 && w.y >= hy - r && w.y <= hy + r * 0.3) return t;
+    }
+    return null;
+  }
+  function hitWall(w) {
+    let best = null, bd = Math.max(0.18, 9 / view.z);
+    for (const s of S.walls) {
+      const dx = s.x2 - s.x1, dy = s.y2 - s.y1, l2 = dx * dx + dy * dy;
+      const k = l2 ? U.clamp(((w.x - s.x1) * dx + (w.y - s.y1) * dy) / l2, 0, 1) : 0;
+      const d = Math.hypot(w.x - s.x1 - k * dx, w.y - s.y1 - k * dy);
+      if (d < bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+  const corner = w => ({ x: U.clamp(Math.round(w.x), 0, S.cols), y: U.clamp(Math.round(w.y), 0, S.rows) });
+
+  /* ---------- Pointer input ---------- */
+  function setCursor(c) { if (canvas.style.cursor !== c) canvas.style.cursor = c; }
+  function idleCursor(w) {
+    if (ui.mode === 'walls') return setCursor('crosshair');
+    if (ui.mode === 'erase') return setCursor(ui.hoverWall ? 'pointer' : 'default');
+    if (ui.mode === 'build') {
+      if (ui.build.tool !== 'select') return setCursor('crosshair');
+      if (!S.ended && hitPropHandle(w, false)) return setCursor('nwse-resize');
+      return setCursor(ui.phover ? 'grab' : 'default');
+    }
+    if (!S.ended && hitHandle(w, false)) return setCursor('nwse-resize');
+    setCursor(ui.hover ? 'grab' : 'default');
+  }
+  function select(id) {
+    if (ui.sel === id) return;
+    ui.sel = id; updateBanner(); requestRender();
+  }
+  function cancelGesture() {
+    if (gesture && gesture.type === 'resize') { const t = tok(gesture.tok); if (t) { t.w = gesture.w0; t.h = gesture.h0; ver++; } }
+    const g = gesture;
+    gesture = null;
+    if (g) endDesign(g, true);
+    requestRender();
+  }
+  const pan = (e, p) => { gesture = { type: 'pan', id: e.pointerId, lx: p.x, ly: p.y }; setCursor('grabbing'); };
+
+  canvas.addEventListener('pointerdown', e => {
+    if (!active) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ }
+    const p = sp(e);
+    ptrs.set(e.pointerId, p);
+    if (ptrs.size === 2) {
+      cancelGesture();
+      const a = [...ptrs.values()], mid = { x: (a[0].x + a[1].x) / 2, y: (a[0].y + a[1].y) / 2 }, m = wp(mid);
+      gesture = { type: 'pinch', d: Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1, z: view.z, wx: m.x, wy: m.y };
+      return;
+    }
+    if (ptrs.size > 2) return;
+    const w = wp(p), touch = e.pointerType !== 'mouse';
+    if (e.button === 1 || e.button === 2) return pan(e, p);
+    if (ui.mode === 'move') {
+      const hh = hitHandle(w, touch);
+      if (hh) {
+        if (!canEdit()) return;
+        select(hh.id);
+        gesture = { type: 'resize', id: e.pointerId, tok: hh.id, w0: hh.w, h0: hh.h };
+        return;
+      }
+      const t = hitToken(w);
+      if (t) {
+        select(t.id);
+        gesture = { type: 'drag', id: e.pointerId, tok: t.id, ox: w.x - t.x, oy: w.y - t.y, sx: p.x, sy: p.y, moved: false, fx: t.x, fy: t.y };
+        return;
+      }
+      select(null); pan(e, p);
+    } else if (ui.mode === 'build') {
+      const b = ui.build;
+      if (b.tool === 'select') {
+        const hh = hitPropHandle(w, touch);
+        if (hh) {
+          if (!canEdit()) return;
+          const an = toWorld(hh, -hh.w / 2, -hh.h / 2);
+          gesture = { type: 'presize', id: e.pointerId, prop: hh.id, o: { x: hh.x, y: hh.y, w: hh.w, h: hh.h }, ax: an.x, ay: an.y, done: false };
+          return;
+        }
+        const hp = hitProp(w);
+        if (hp) {
+          selectProp(hp.id);
+          gesture = { type: 'pdrag', id: e.pointerId, prop: hp.id, ox: w.x - hp.x, oy: w.y - hp.y, sx: p.x, sy: p.y, o: { x: hp.x, y: hp.y }, done: false };
+          return;
+        }
+        selectProp(null); return pan(e, p);
+      }
+      if (w.x < 0 || w.y < 0 || w.x > S.cols || w.y > S.rows || !canEdit()) return pan(e, p);
+      if (b.tool === 'object') return placeObject(w);
+      gesture = { type: 'paint', id: e.pointerId, lx: null, ly: null, dirty: false };
+      paintCells(gesture, w);
+    } else if (ui.mode === 'walls') {
+      if (!canEdit()) return pan(e, p);
+      const c = corner(w);
+      gesture = { type: 'wall', id: e.pointerId, x1: c.x, y1: c.y, x2: c.x, y2: c.y };
+      requestRender();
+    } else {
+      const wl = hitWall(w);
+      if (!wl) return pan(e, p);
+      if (!canEdit()) return;
+      S.walls = S.walls.filter(x => x !== wl); ui.hoverWall = null;
+      changed(); log('You erased a wall');
+    }
+  });
+
+  canvas.addEventListener('pointermove', e => {
+    if (!active) return;
+    const p = sp(e), w = wp(p);
+    if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, p);
+    const g = gesture;
+    if (g && g.type === 'pinch') {
+      if (ptrs.size < 2) return;
+      const a = [...ptrs.values()], lim = zLimits();
+      view.z = U.clamp(g.z * Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) / g.d, lim[0], lim[1]);
+      view.x = (a[0].x + a[1].x) / 2 - g.wx * view.z; view.y = (a[0].y + a[1].y) / 2 - g.wy * view.z;
+      autoFit = false; clampView(); requestRender();
+      return;
+    }
+    if (!g) {
+      if (e.pointerType !== 'mouse') return;
+      const build = ui.mode === 'build', h = build ? null : hitToken(w), hid = h ? h.id : null;
+      const hw = ui.mode === 'erase' ? hitWall(w) : null, hwid = hw ? hw.id : null;
+      const hq = build && ui.build.tool === 'select' ? hitProp(w) : null, hqid = hq ? hq.id : null;
+      if (hid !== ui.hover || hwid !== ui.hoverWall || hqid !== ui.phover) { ui.hover = hid; ui.hoverWall = hwid; ui.phover = hqid; requestRender(); }
+      idleCursor(w);
+      return;
+    }
+    if (g.id !== e.pointerId) return;
+    if (g.type === 'pan') {
+      view.x += p.x - g.lx; view.y += p.y - g.ly; g.lx = p.x; g.ly = p.y;
+      autoFit = false; clampView(); requestRender();
+    } else if (g.type === 'drag') {
+      if (!g.moved) {
+        if (Math.hypot(p.x - g.sx, p.y - g.sy) < 5) return;
+        if (!canEdit()) { gesture = null; return; }
+        g.moved = true; setCursor('grabbing');
+      }
+      const t = tok(g.tok);
+      if (!t) { gesture = null; return; }
+      g.fx = U.clamp(w.x - g.ox, -0.4, S.cols - t.w + 0.4); g.fy = U.clamp(w.y - g.oy, -0.4, S.rows - t.h + 0.4);
+      requestRender();
+    } else if (g.type === 'resize') {
+      const t = tok(g.tok);
+      if (!t) { gesture = null; return; }
+      const nw = U.clamp(Math.round(w.x - t.x), 1, Math.min(8, S.cols - t.x)), nh = U.clamp(Math.round(w.y - t.y), 1, Math.min(8, S.rows - t.y));
+      if (nw !== t.w || nh !== t.h) { t.w = nw; t.h = nh; ver++; requestRender(); }
+      setCursor('nwse-resize');
+    } else if (g.type === 'wall') {
+      const c = corner(w);
+      if (c.x !== g.x2 || c.y !== g.y2) { g.x2 = c.x; g.y2 = c.y; requestRender(); }
+    } else if (g.type === 'paint') {
+      paintCells(g, w);
+    } else if (g.type === 'pdrag') {
+      const q = prop(g.prop);
+      if (!q) { gesture = null; return; }
+      if (!g.done) {
+        if (Math.hypot(p.x - g.sx, p.y - g.sy) < 5) return;
+        if (!canEdit()) { gesture = null; return; }
+        pushUndo(); g.done = true; setCursor('grabbing');
+      }
+      q.x = w.x - g.ox; q.y = w.y - g.oy; snapCentre(q);
+      requestRender();
+    } else if (g.type === 'presize') {
+      const q = prop(g.prop);
+      if (!q) { gesture = null; return; }
+      const a = -q.r * Math.PI / 180, dx = w.x - g.ax, dy = w.y - g.ay, cs = Math.cos(a), sn = Math.sin(a);
+      const lx = dx * cs - dy * sn, ly = dx * sn + dy * cs, st = ui.build.snap ? 0.5 : 0.05, snap = v => Math.round(v / st) * st;
+      let nw, nh;
+      if (ui.build.keep && !e.shiftKey) {
+        const k = Math.max(lx / g.o.w, ly / g.o.h, 0);
+        if (g.o.w >= g.o.h) { nw = Math.max(st, snap(g.o.w * k)); nh = nw * g.o.h / g.o.w; }
+        else { nh = Math.max(st, snap(g.o.h * k)); nw = nh * g.o.w / g.o.h; }
+        const lo = Math.min(nw, nh), hi = Math.max(nw, nh);
+        if (lo < K.MIN_SIZE) { nw *= K.MIN_SIZE / lo; nh *= K.MIN_SIZE / lo; }
+        else if (hi > K.MAX_SIZE) { nw *= K.MAX_SIZE / hi; nh *= K.MAX_SIZE / hi; }
+      } else { nw = U.clamp(snap(lx), K.MIN_SIZE, K.MAX_SIZE); nh = U.clamp(snap(ly), K.MIN_SIZE, K.MAX_SIZE); }
+      if (Math.abs(nw - q.w) > 1e-6 || Math.abs(nh - q.h) > 1e-6) {
+        if (!g.done) { pushUndo(); g.done = true; }
+        q.w = nw; q.h = nh;
+        const ra = q.r * Math.PI / 180, c2 = Math.cos(ra), s2 = Math.sin(ra);
+        q.x = g.ax + nw / 2 * c2 - nh / 2 * s2; q.y = g.ay + nw / 2 * s2 + nh / 2 * c2;
+        renderBuildState(); requestRender();
+      }
+      setCursor('nwse-resize');
+    }
+  });
+
+  function pointerEnd(e) {
+    if (!active) return;
+    const had = ptrs.delete(e.pointerId), g = gesture;
+    if (!g || !had) return;
+    if (g.type === 'pinch') { if (ptrs.size < 2) gesture = null; return; }
+    if (g.id !== e.pointerId) return;
+    gesture = null;
+    const cancelled = e.type === 'pointercancel';
+    if (endDesign(g, cancelled)) { /* a build gesture, already finished */ }
+    else if (g.type === 'drag' && g.moved && !cancelled) {
+      const t = tok(g.tok);
+      if (t) {
+        const nx = U.clamp(Math.round(g.fx), 0, S.cols - t.w), ny = U.clamp(Math.round(g.fy), 0, S.rows - t.h);
+        rpos.set(t.id, { x: g.fx, y: g.fy });
+        if (nx !== t.x || ny !== t.y) { t.x = nx; t.y = ny; changed(); log('You moved ' + t.name + ' to ' + colName(nx) + (ny + 1)); }
+      }
+    } else if (g.type === 'resize') {
+      const t = tok(g.tok);
+      if (t && cancelled) { t.w = g.w0; t.h = g.h0; ver++; }
+      else if (t && (t.w !== g.w0 || t.h !== g.h0)) { changed(); log('You resized ' + t.name + ' to ' + t.w + ' × ' + t.h); renderInit(); }
+    } else if (g.type === 'wall' && !cancelled && (g.x1 !== g.x2 || g.y1 !== g.y2)) {
+      if (S.walls.length >= MAX_WALLS) toast('The table already holds ' + MAX_WALLS + ' walls. Erase one to draw another.', true);
+      else { S.walls.push({ id: U.uid(), x1: g.x1, y1: g.y1, x2: g.x2, y2: g.y2 }); changed(); log('You drew a wall'); }
+    }
+    if (e.pointerType === 'mouse') idleCursor(wp(sp(e))); else setCursor('default');
+    requestRender();
+  }
+  canvas.addEventListener('pointerup', pointerEnd);
+  canvas.addEventListener('pointercancel', pointerEnd);
+  canvas.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'mouse' && !gesture && (ui.hover || ui.hoverWall || ui.phover)) { ui.hover = null; ui.hoverWall = null; ui.phover = null; requestRender(); }
+  });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('auxclick', e => e.preventDefault());
+  canvas.addEventListener('wheel', e => {
+    if (!active) return;
+    e.preventDefault();
+    const p = sp(e), dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    zoomAt(p.x, p.y, Math.exp(-U.clamp(dy, -240, 240) * 0.0016));
+  }, { passive: false });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      if (confirmDone) return confirmDone(false);
+      if (modalOpen()) return closeHelp();
+      if (wrap.classList.contains('full')) return setFull(false);
+      if ($('sidebar').classList.contains('open')) return openSide(false);
+      return;
+    }
+    if (!active || modalOpen() || e.altKey) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z') { e.preventDefault(); if (e.shiftKey) stepHistory(redo, undo); else stepHistory(undo, redo); }
+      else if (k === 'y') { e.preventDefault(); stepHistory(redo, undo); }
+      return;
+    }
+    if (ui.mode === 'build') {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && ui.psel) { e.preventDefault(); return propAct('del'); }
+      if ((e.key === 'r' || e.key === 'R') && ui.psel) return propAct(e.shiftKey ? 'rotl' : 'rotr');
+      if (e.key === 'Delete' || e.key === 'Backspace') return;
+    }
+    if (e.key === '+' || e.key === '=') zoomAt(cw / 2, ch / 2, 1.25);
+    else if (e.key === '-' || e.key === '_') zoomAt(cw / 2, ch / 2, 0.8);
+    else if (e.key === 'f' || e.key === 'F') fit();
+    else if (e.key === 'Delete' || e.key === 'Backspace') {
+      const id = ui.hover || ui.sel;
+      if (id) { e.preventDefault(); removeToken(id); }
+    }
+  });
+
+  /* ---------- Tokens ---------- */
+  function initOrder() {
+    return S.tokens.filter(t => t.inInit).sort((a, b) => (S.initAsc ? a.init - b.init : b.init - a.init) || a.name.localeCompare(b.name));
+  }
+  function dropFromInit(t) {
+    if (S.initCurrent === t.id) {
+      const o = initOrder(), i = o.indexOf(t);
+      S.initCurrent = o.length > 1 ? o[(i + 1) % o.length].id : null;
+    }
+    t.inInit = false;
+  }
+  function removeToken(id) {
+    const t = tok(id);
+    if (!t || !canEdit()) return;
+    if (t.inInit) dropFromInit(t);
+    S.tokens = S.tokens.filter(x => x !== t);
+    rpos.delete(id);
+    if (ui.sel === id) ui.sel = null;
+    if (ui.hover === id) ui.hover = null;
+    if (gesture && gesture.tok === id) gesture = null;
+    changed(); log('You removed ' + t.name); renderInit(); updateBanner();
+  }
+  /* Finds free cells for new tokens, nearest the middle of the current view first. */
+  function placer() {
+    const C = S.cols, R = S.rows, occ = new Uint8Array(C * R);
+    const mark = t => { for (let y = t.y; y < t.y + t.h; y++) for (let x = t.x; x < t.x + t.w; x++) occ[y * C + x] = 1; };
+    S.tokens.forEach(mark);
+    const cx = U.clamp((cw / 2 - view.x) / view.z, 0, C), cy = U.clamp((ch / 2 - view.y) / view.z, 0, R);
+    const cells = [];
+    for (let y = 0; y < R; y++) for (let x = 0; x < C; x++) cells.push([x, y, (x + 0.5 - cx) * (x + 0.5 - cx) + (y + 0.5 - cy) * (y + 0.5 - cy)]);
+    cells.sort((a, b) => a[2] - b[2]);
+    return {
+      mark,
+      find(w, h) {
+        for (const c of cells) {
+          const x = c[0] - (w >> 1), y = c[1] - (h >> 1);
+          if (x < 0 || y < 0 || x + w > C || y + h > R) continue;
+          let ok = true;
+          for (let yy = y; ok && yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) if (occ[yy * C + xx]) { ok = false; break; }
+          if (ok) return { x, y };
+        }
+        return { x: U.clamp(Math.round(cx - w / 2), 0, C - w), y: U.clamp(Math.round(cy - h / 2), 0, R - h) };
+      }
+    };
+  }
+  /* specs: token-like objects. A spec without a valid x and y lands on a free cell. */
+  function addTokens(specs) {
+    const pl = placer(), added = [];
+    for (const s of specs) {
+      const t = U.token(Object.assign({}, s, { id: '' }), S.cols, S.rows);
+      if (!Number.isFinite(U.num(s.x, NaN)) || !Number.isFinite(U.num(s.y, NaN))) { const p = pl.find(t.w, t.h); t.x = p.x; t.y = p.y; }
+      pl.mark(t); S.tokens.push(t); added.push(t);
+    }
+    if (added.length) { changed(); renderInit(); }
+    return added;
+  }
+  function addFromLibrary(key) {
+    const it = B.libItem(key);
+    if (!it || !canEdit()) return;
+    addTokens([{ name: it.name, color: it.color, img: 'lib:' + key, hp: it.hp, vision: it.vision, w: it.w, h: it.h }]);
+    toast(it.name + ' placed on the map');
+    log('You added ' + it.name + ' to the map');
+  }
+  function parseCustom(text) {
+    text = text.trim();
+    if (!text) throw new Error('Paste at least one character first.');
+    let rows;
+    if (text[0] === '[' || text[0] === '{') {
+      let j;
+      try { j = JSON.parse(text); } catch (e) { throw new Error('The structured list is not valid. Check its brackets, quotes and commas.'); }
+      if (!Array.isArray(j)) j = Array.isArray(j.tokens) ? j.tokens : [j];
+      rows = j.map((o, i) => {
+        if (!o || typeof o !== 'object') throw new Error('Item ' + (i + 1) + ' is not a character. Each item needs at least a name.');
+        const pick = (...k) => { for (const n of k) if (o[n] != null && o[n] !== '') return o[n]; };
+        return { at: 'Item ' + (i + 1), name: o.name, hp: o.hp, vision: o.vision, color: pick('color', 'colour'), img: pick('portrait', 'img', 'image'),
+          w: pick('w', 'width', 'size'), h: pick('h', 'height', 'size'), x: o.x, y: o.y, init: o.init };
+      });
+    } else {
+      rows = text.split(/\r?\n/).map((line, i) => ({ line, at: 'Line ' + (i + 1) })).filter(r => r.line.trim()).map(r => {
+        const f = r.line.split('|').map(s => s.trim());
+        return { at: r.at, name: f[0], hp: f[1] || undefined, vision: f[2] || undefined, color: f[3] || undefined, img: f.slice(4).join('|') || undefined };
+      });
+    }
+    if (!rows.length) throw new Error('No characters were found. Add one per line, starting with a name.');
+    if (rows.length > 300) throw new Error('That is ' + rows.length + ' characters. Add up to 300 at a time.');
+    return rows.map(r => {
+      if (typeof r.name !== 'string' && typeof r.name !== 'number' || !String(r.name).trim()) throw new Error(r.at + ' has no name. Each character starts with a name.');
+      const numField = (v, label, lo, hi) => {
+        if (v === undefined || v === null) return undefined;
+        const n = U.num(v, NaN);
+        if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(r.at + ': ' + label + ' "' + v + '" must be a number from ' + lo + ' to ' + hi + '.');
+        return n;
+      };
+      let color;
+      if (r.color !== undefined) { color = U.colour(String(r.color)); if (!color) throw new Error(r.at + ': colour "' + r.color + '" is not known. Use a name such as red or blue, or a code such as #7a4fd0.'); }
+      return {
+        name: String(r.name), hp: numField(r.hp, 'HP', 0, 99999), vision: numField(r.vision, 'vision', 0, 60), color,
+        img: r.img === undefined ? '' : String(r.img), w: numField(r.w, 'size', 1, 8), h: numField(r.h, 'size', 1, 8),
+        x: numField(r.x, 'x', 0, 999), y: numField(r.y, 'y', 0, 999), init: numField(r.init, 'initiative', 0, 999)
+      };
+    });
+  }
+  function addCustom() {
+    const box = $('customBox'), err = $('customErr');
+    err.hidden = true;
+    if (!canEdit()) return;
+    let specs;
+    try { specs = parseCustom(box.value); }
+    catch (e) { err.textContent = e.message; err.hidden = false; toast(e.message, true); return; }
+    const n = addTokens(specs).length, msg = n + ' token' + (n === 1 ? '' : 's');
+    box.value = '';
+    toast(msg + ' added to the map');
+    log('You added ' + msg + ' to the map');
+  }
+
+  /* ---------- Panels ---------- */
+  function renderLibrary() {
+    $('library').innerHTML = B.LIB.map(sec => '<div class="lib-title">' + U.esc(sec.title) + '</div><div class="lib-grid">' + sec.items.map(it =>
+      '<button class="card" data-key="' + it.key + '" style="--c:' + it.color + '" title="Add ' + U.esc(it.name) + '"><img alt="" src="' + B.portraits[it.key] + '"><b>' + U.esc(it.name) + '</b><span>' + U.esc(it.sub) + '<br>HP ' + it.hp + ', vision ' + it.vision + '</span></button>'
+    ).join('') + '</div>').join('');
+  }
+  function renderMapPicker() {
+    const el = $('mapPicker');
+    if (!el.children.length) {
+      el.innerHTML = B.maps.list.map(m => '<button class="map-opt" data-map="' + m.id + '"><img alt="" src="' + B.maps.thumb(m.id) + '"><span>' + U.esc(m.name) + '</span></button>').join('');
+    }
+    for (const b of el.children) b.classList.toggle('on', S.map.id === b.dataset.map);
+  }
+  function setMap(id) {
+    if (!canEdit() || S.map.id === id) return;
+    S.map = { id, name: B.maps.name(id), src: null };
+    refreshBg(); changed(); renderMapPicker();
+    log('Map changed'); toast('Map changed to ' + S.map.name);
+  }
+  function uploadMap(file) {
+    if (!file || !canEdit()) return;
+    if (!/^image\//.test(file.type)) { toast('That file is not an image. Choose a PNG, JPEG or WebP picture.', true); return; }
+    const url = URL.createObjectURL(file);
+    loadImage(url).then(img => {
+      const a = S.cols / S.rows, iw = img.naturalWidth, ih = img.naturalHeight;
+      let sw = iw, sh = ih;
+      if (iw / ih > a) sw = ih * a; else sh = iw / a;
+      const k = Math.min(1, 2200 / Math.max(sw, sh)), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(sw * k)); cv.height = Math.max(1, Math.round(sh * k));
+      cv.getContext('2d').drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, 0, 0, cv.width, cv.height);
+      S.map = { id: 'custom', name: file.name.slice(0, 60), src: cv.toDataURL('image/jpeg', 0.86) };
+      refreshBg(); changed(); renderMapPicker();
+      log('Map changed'); toast('Your map was applied');
+    }).catch(() => toast('That image could not be read. Try a PNG or JPEG file.', true)).then(() => URL.revokeObjectURL(url));
+  }
+
+  function renderInit() {
+    const o = initOrder(), cur = tok(S.initCurrent);
+    $('nowText').textContent = cur ? 'Now: ' + cur.name : 'No one in the tracker';
+    $('btnNext').disabled = o.length === 0;
+    const rest = S.tokens.filter(t => !t.inInit).sort((a, b) => a.name.localeCompare(b.name));
+    const sel = $('initSelect'), keep = sel.value;
+    sel.innerHTML = rest.length ? rest.map(t => '<option value="' + t.id + '">' + U.esc(t.name) + (t.hp > 0 ? ' (HP ' + t.hp + ')' : '') + '</option>').join('') : '<option value="">No tokens to add</option>';
+    if (rest.some(t => t.id === keep)) sel.value = keep;
+    $('btnInitAdd').disabled = !rest.length;
+    $('initAsc').checked = !!S.initAsc;
+    $('initList').innerHTML = o.length ? o.map(t =>
+      '<div class="init-row' + (t.id === S.initCurrent ? ' cur' : '') + '" data-id="' + t.id + '"><span class="mark">' + (t.id === S.initCurrent ? '▶' : '') + '</span>' +
+      '<input type="number" min="0" max="999" inputmode="numeric" value="' + t.init + '" aria-label="Initiative roll for ' + U.esc(t.name) + '">' +
+      '<span class="nm">' + U.esc(t.name) + (t.w > 1 || t.h > 1 ? '<small>' + t.w + '×' + t.h + '</small>' : '') + '</span>' +
+      '<span class="hp">' + (t.hp > 0 ? '♥ ' + t.hp : '') + '</span><button class="rm" aria-label="Remove ' + U.esc(t.name) + ' from initiative">✕</button></div>'
+    ).join('') : '<div class="empty">Add tokens to start tracking turns.</div>';
+  }
+  function initAdd() {
+    const t = tok($('initSelect').value);
+    if (!t || !canEdit()) return;
+    t.inInit = true;
+    if (!t.init) t.init = 1 + Math.floor(Math.random() * 20);
+    if (!tok(S.initCurrent)) S.initCurrent = t.id;
+    changed(); renderInit(); log(t.name + ' joined initiative with a roll of ' + t.init);
+  }
+  function initNext() {
+    const o = initOrder();
+    if (!o.length || !canEdit()) return;
+    const i = o.findIndex(t => t.id === S.initCurrent);
+    S.initCurrent = o[(i + 1) % o.length].id;
+    changed(); renderInit(); log('Turn: ' + tok(S.initCurrent).name);
+  }
+
+  function renderNotes() {
+    const el = $('notesList');
+    el.innerHTML = S.notes.length ? S.notes.map(n => '<div class="note"><div class="meta"><b>' + U.esc(n.name) + '</b><span>' + hhmm(n.t) + '</span></div><div class="txt">' + U.esc(n.text) + '</div></div>').join('')
+      : '<div class="empty">No notes yet.</div>';
+    el.scrollTop = el.scrollHeight;
+  }
+  function renderSession() {
+    $('whoName').textContent = playerName;
+    if (document.activeElement !== $('nameInput')) $('nameInput').value = playerName;
+    $('fogToggle').checked = !!S.fog;
+    $('btnEnd').hidden = S.ended; $('btnStart').hidden = !S.ended;
+    const pill = $('statusPill');
+    pill.textContent = S.ended ? 'Table ended' : 'Local table';
+    pill.classList.toggle('ended', S.ended);
+    updateBanner();
+  }
+  function updateBanner() {
+    const b = $('banner');
+    let text = '', info = true;
+    if (S.ended) { text = 'Session ended. Start a new session in the Session tab to edit the table.'; info = false; }
+    else if (ui.pv) {
+      const sel = tok(ui.sel);
+      text = !S.fog ? 'Player View. Fog of war is off, so everything is visible.' : sel ? 'Player View: what ' + sel.name + ' sees' : 'Player View: what the party sees';
+    }
+    b.hidden = !text; b.textContent = text; b.classList.toggle('info', info);
+    $('btnPV').setAttribute('aria-pressed', String(ui.pv));
+  }
+  function renderAll() { renderSession(); renderMapPicker(); renderInit(); renderNotes(); renderLog(); renderBuildState(); }
+
+  function setMode(m) {
+    cancelGesture();
+    ui.mode = m; ui.hoverWall = null; ui.hover = null; ui.phover = null;
+    if (m !== 'build') ui.psel = null;
+    for (const b of $('modeSeg').children) b.classList.toggle('on', b.dataset.mode === m);
+    $('modeHint').textContent = m === 'build' ? buildHint() : HINTS[m];
+    setCursor(m === 'walls' || (m === 'build' && ui.build.tool !== 'select') ? 'crosshair' : 'default');
+    if (m === 'build') { ensurePalettes(); if (ui.tab !== 'build') setTab('build'); }
+    else renderBuildState();
+    requestRender();
+  }
+  function openSide(on) { $('sidebar').classList.toggle('open', on); $('sideBack').classList.toggle('open', on); }
+  function setTab(name) {
+    if (phone.matches && ui.tab === name && $('sidebar').classList.contains('open') && setTab.clicked) return openSide(false);
+    ui.tab = name;
+    document.querySelectorAll('.tabs [role="tab"]').forEach(b => { const on = b.dataset.tab === name; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); });
+    document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.dataset.pane === name));
+    if (name === 'build') ensurePalettes();
+  }
+  function setFull(on) {
+    wrap.classList.toggle('full', on); $('btnExitFull').hidden = !on;
+    $('btnFull').setAttribute('aria-pressed', String(on));
+    resize();
+  }
+
+  /* ---------- Scene files ---------- */
+  function download(name, blob) {
+    const a = document.createElement('a'), url = URL.createObjectURL(blob);
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+  function ioMsg(lines, err) {
+    const el = $('ioMsg');
+    el.hidden = !lines.length; el.classList.toggle('err', !!err);
+    el.innerHTML = lines.map(l => '<div>' + U.esc(l) + '</div>').join('');
+  }
+  const SEPARATE = 'The receiving app needs the map image supplied separately.';
+  function exportScene() {
+    const fmt = $('exportFmt').value, lines = [], json = o => new Blob([JSON.stringify(o)], { type: 'application/json' });
+    if (fmt === 'native') {
+      download('battle-map-forge-scene.json', json(B.io.exportNative(S)));
+      lines.push('Battle-Map-Forge scene downloaded with the complete table.');
+    } else if (fmt === 'uvtt') {
+      const ppg = Math.max(10, Math.min(70, Math.floor(4096 / Math.max(S.cols, S.rows))));
+      let b64 = '';
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = S.cols * ppg; cv.height = S.rows * ppg;
+        const c = cv.getContext('2d');
+        drawBackground(c, ppg); drawTiles(c, ppg); drawProps(c, ppg, false);
+        b64 = cv.toDataURL('image/png').split(',')[1] || '';
+      } catch (e) { b64 = ''; }
+      download('battle-map-forge-scene.uvtt', json(B.io.exportUVTT(S, b64, ppg)));
+      lines.push('Universal VTT scene downloaded: ' + S.cols + ' × ' + S.rows + ' cells at ' + ppg + ' pixels per cell, ' + S.walls.length + ' walls.');
+      if (S.map.id === 'dungeon' && !hasDesign(S)) lines.push('The plain grid has no map image, so the scene has a blank background. ' + SEPARATE);
+      else if (!b64) lines.push('The map image could not be embedded. ' + SEPARATE);
+    } else {
+      download('battle-map-forge-scene-foundry.json', json(B.io.exportFoundry(S)));
+      lines.push('Foundry VTT scene downloaded: ' + S.cols * 100 + ' × ' + S.rows * 100 + ' pixels at 100 pixels per cell, ' + S.walls.length + ' walls, ' + S.tokens.length + ' tokens.');
+      if (S.map.id === 'dungeon') lines.push('The plain grid has no map image, so the scene has a blank background. ' + SEPARATE);
+      else if (!B.io.isWebAddress(S.map.src)) lines.push('Foundry references a map by its address. This map has no address, so the scene has a blank background. ' + SEPARATE);
+      if (hasDesign(S)) lines.push('Painted tiles and placed objects are not part of a Foundry file. Use "Export map art (PNG)" and set that picture as the scene background in Foundry.');
+    }
+    ioMsg(lines); toast('Scene file downloaded'); log('Scene exported');
+  }
+  function exportPng() {
+    const z = Math.max(8, Math.min(64, Math.floor(4096 / Math.max(S.cols, S.rows)))), cv = document.createElement('canvas');
+    cv.width = S.cols * z; cv.height = S.rows * z;
+    try {
+      drawScene(cv.getContext('2d'), z, false, 0);
+      cv.toBlob(b => {
+        if (!b) return toast('The snapshot could not be created.', true);
+        download('battle-map-forge-snapshot.png', b); toast('PNG snapshot downloaded'); log('PNG snapshot exported');
+      }, 'image/png');
+    } catch (e) {
+      toast('The snapshot could not be created. An image from another website blocks picture export.', true);
+    }
+  }
+  /* The map as a picture: background, painted tiles and objects, without grid, walls or tokens. */
+  function exportArt() {
+    const z = Math.max(8, Math.min(100, Math.floor(4096 / Math.max(S.cols, S.rows)))), cv = document.createElement('canvas');
+    cv.width = S.cols * z; cv.height = S.rows * z;
+    try {
+      const c = cv.getContext('2d');
+      drawBackground(c, z); drawTiles(c, z); drawProps(c, z, false);
+      cv.toBlob(b => {
+        if (!b) return toast('The map picture could not be created.', true);
+        download('battle-map-forge-map.png', b); toast('Map art downloaded'); log('Map art exported');
+        ioMsg(['Map art downloaded: ' + cv.width + ' × ' + cv.height + ' pixels at ' + z + ' pixels per cell, without grid, walls or tokens.']);
+      }, 'image/png');
+    } catch (e) {
+      toast('The map picture could not be created. An image from another website blocks picture export.', true);
+    }
+  }
+  /* Keeps small embedded images as they are, so a native file round-trips. Shrinks large ones to fit device storage. */
+  function fitForStorage(img, src) {
+    if (B.io.isDataUrl(src) && src.length <= 2500000) return src;
+    try {
+      const k = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight)), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(img.naturalWidth * k)); cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      return cv.toDataURL('image/jpeg', 0.86);
+    } catch (e) { return src; }
+  }
+  async function importScene(file) {
+    if (!file) return;
+    let res;
+    try {
+      if (file.size > 80 * 1024 * 1024) throw Object.assign(new Error('This file is larger than 80 MB, which is too large to read here.'), { friendly: true });
+      res = B.io.parse(await file.text());
+    } catch (e) {
+      const msg = e && e.friendly ? e.message : 'This file could not be read as a scene.';
+      ioMsg([msg, 'The current table is unchanged.'], true); toast(msg, true);
+      return;
+    }
+    if (S.tokens.length || S.walls.length || hasDesign(S)) {
+      const ok = await ask('The current table holds ' + S.tokens.length + ' token' + (S.tokens.length === 1 ? '' : 's') + ' and ' + S.walls.length + ' wall' + (S.walls.length === 1 ? '' : 's') + (hasDesign(S) ? ', plus painted tiles or placed objects' : '') + '. Importing this ' + res.label + ' scene replaces them.', 'Replace table');
+      if (!ok) { ioMsg(['Import cancelled. The current table is unchanged.']); return; }
+    }
+    const sc = res.scene, notes = res.notes.slice();
+    if (sc.map.id === 'custom') {
+      try {
+        const img = await loadImage(sc.map.src, 12000);
+        sc.map.src = fitForStorage(img, sc.map.src);
+        if (!B.io.isDataUrl(sc.map.src)) notes.push('The map image stays at its web address, so it shows only while this device is online.');
+      } catch (e) {
+        sc.map = { id: 'dungeon', name: 'Dungeon', src: null };
+        notes.push('The map image is missing or failed to load, so the scene sits on the plain grid.');
+      }
+    }
+    if (!S) return;
+    S = Object.assign(blank(), sc, { log: S.log });
+    rpos.clear(); ui.sel = null; ui.hover = null; ui.hoverWall = null; gesture = null; fogKey = '';
+    resetDesign();
+    ver++; refreshBg(); fit(); renderAll();
+    log('Scene imported from a ' + res.label + ' file: ' + S.tokens.length + ' tokens and ' + S.walls.length + ' walls');
+    saveNow();
+    ioMsg(['Imported a ' + res.label + ' scene: ' + S.cols + ' × ' + S.rows + ' board, ' + S.tokens.length + ' tokens, ' + S.walls.length + ' walls.'].concat(notes));
+    toast('Scene imported');
+  }
+
+  /* ---------- Lobby and table lifecycle ---------- */
+  function refreshLobby() {
+    const s = readSave();
+    $('continueRow').hidden = !s;
+    if (s) $('continueInfo').textContent = 'Holds ' + s.tokens.length + ' token' + (s.tokens.length === 1 ? '' : 's');
+    return s;
+  }
+  function demo() {
+    const s = blank();
+    s.map = { id: 'meadow', name: B.maps.name('meadow'), src: null };
+    [['fighter_m', 4, 9], ['ranger_f', 8, 4], ['cleric_m', 11, 8], ['barb_f', 15, 5], ['wizard_m', 17, 11]].forEach(d => {
+      const it = B.libItem(d[0]);
+      s.tokens.push(U.token({ name: it.name, color: it.color, img: 'lib:' + d[0], hp: it.hp, vision: it.vision, x: d[1], y: d[2] }, s.cols, s.rows));
+    });
+    return s;
+  }
+  function start(state, entry) {
+    S = state; active = true; ver++;
+    ui.sel = null; ui.hover = null; ui.hoverWall = null; ui.pv = false; gesture = null; ptrs.clear(); rpos.clear(); fogKey = '';
+    $('lobby').hidden = true; $('table').hidden = false;
+    ioMsg([]); $('customErr').hidden = true;
+    ui.build.tool = 'select'; ui.build.key = null; resetDesign();
+    setMode('move'); setTab(ui.tab); openSide(false); wrap.classList.remove('full'); $('btnExitFull').hidden = true;
+    autoFit = true; resize(); refreshBg(); renderAll();
+    if (entry) log(entry);
+    saveNow();
+  }
+  function toLobby() {
+    saveNow(); active = false; S = null;
+    $('table').hidden = true; $('lobby').hidden = false;
+    refreshLobby();
+  }
+  async function startFresh(make, entry) {
+    const s = readSave();
+    if (s && (s.tokens.length || s.walls.length || hasDesign(s))) {
+      const ok = await ask('A saved table with ' + s.tokens.length + ' token' + (s.tokens.length === 1 ? '' : 's') + ' exists. Starting a new table replaces it.', 'Replace it');
+      if (!ok) return;
+    }
+    start(make(), entry);
+  }
+  function wipe(entry, done) {
+    S.tokens = []; S.walls = []; S.initCurrent = null;
+    rpos.clear(); ui.sel = null; ui.hover = null; ui.hoverWall = null; gesture = null;
+    changed(); renderInit(); updateBanner(); log(entry); toast(done);
+  }
+
+  /* ---------- Wiring ---------- */
+  $('btnNew').onclick = () => startFresh(blank, 'New blank table started');
+  $('btnDemo').onclick = () => startFresh(demo, 'Solo demo loaded with five heroes on Meadow Clearing');
+  $('btnContinue').onclick = () => { const s = readSave(); if (s) start(s, 'Table continued'); else refreshLobby(); };
+  $('btnDeleteSave').onclick = async () => { if (await ask('Delete the saved table from this device? This cannot be undone.', 'Delete save')) { store.del(SAVE_KEY); refreshLobby(); } };
+  $('btnHow').onclick = openHelp; $('btnHelp').onclick = openHelp; $('btnGotIt').onclick = closeHelp;
+  $('btnConfirmYes').onclick = () => confirmDone && confirmDone(true);
+  $('btnConfirmNo').onclick = () => confirmDone && confirmDone(false);
+  $('modalBack').addEventListener('pointerdown', e => { if (e.target === $('modalBack')) { if (confirmDone) confirmDone(false); else closeHelp(); } });
+
+  $('modeSeg').onclick = e => { const b = e.target.closest('button'); if (b) setMode(b.dataset.mode); };
+  $('btnPV').onclick = () => { ui.pv = !ui.pv; updateBanner(); requestRender(); };
+  $('btnZoomSel').onclick = zoomToSelected;
+  $('btnZoomIn').onclick = () => zoomAt(cw / 2, ch / 2, 1.25);
+  $('btnZoomOut').onclick = () => zoomAt(cw / 2, ch / 2, 0.8);
+  $('btnFit').onclick = fit;
+  $('btnFull').onclick = () => setFull(!wrap.classList.contains('full'));
+  $('btnExitFull').onclick = () => setFull(false);
+
+  $('btnRestart').onclick = async () => {
+    if (!canEdit()) return;
+    if (await ask('Restart the table? This removes all tokens and walls.', 'Restart table')) wipe('You restarted the table', 'Table restarted');
+  };
+  $('btnLobby').onclick = toLobby;
+
+  document.querySelector('.tabs').onclick = e => {
+    const b = e.target.closest('[role="tab"]');
+    if (b) { setTab.clicked = true; setTab(b.dataset.tab); setTab.clicked = false; }
+  };
+  $('fab').onclick = () => openSide(!$('sidebar').classList.contains('open'));
+  $('btnSideClose').onclick = () => openSide(false);
+  $('sideBack').onclick = () => openSide(false);
+
+  $('noteForm').onsubmit = e => {
+    e.preventDefault();
+    const inp = $('noteInput'), text = inp.value.trim();
+    if (!text) return;
+    S.notes.push({ id: U.uid(), name: playerName, text: text.slice(0, 400), t: Date.now() });
+    if (S.notes.length > 500) S.notes.shift();
+    inp.value = ''; save(); renderNotes();
+  };
+  $('nameInput').oninput = e => {
+    playerName = e.target.value.trim().slice(0, 30) || 'Dungeon Master';
+    try { store.set(NAME_KEY, playerName); } catch (err) { /* storage unavailable */ }
+    $('whoName').textContent = playerName;
+  };
+  $('nameInput').onblur = e => { e.target.value = playerName; };
+  $('fogToggle').onchange = e => {
+    S.fog = e.target.checked; changed(); updateBanner();
+    log('Fog of war turned ' + (S.fog ? 'on' : 'off'));
+    toast(S.fog ? 'Fog of war is on. Press the eye button to preview Player View.' : 'Fog of war is off. Everything is visible.');
+  };
+  $('btnClear').onclick = async () => {
+    if (!canEdit()) return;
+    if (await ask('Clear the map? This removes all tokens and walls.', 'Clear map')) wipe('You cleared the map', 'Map cleared');
+  };
+  $('btnEnd').onclick = () => { S.ended = true; cancelGesture(); changed(); renderSession(); log('Session ended'); toast('Session ended'); };
+  $('btnStart').onclick = () => { S.ended = false; changed(); renderSession(); log('New session started'); toast('New session started. Editing is open again.'); };
+
+  $('library').onclick = e => { const b = e.target.closest('.card'); if (b) addFromLibrary(b.dataset.key); };
+  $('btnCustom').onclick = addCustom;
+  $('mapPicker').onclick = e => { const b = e.target.closest('.map-opt'); if (b) setMap(b.dataset.map); };
+  $('btnUpload').onclick = () => { if (canEdit()) $('fileMap').click(); };
+  $('fileMap').onchange = e => { uploadMap(e.target.files[0]); e.target.value = ''; };
+  $('btnExport').onclick = exportScene;
+  $('btnPng').onclick = exportPng;
+  $('btnArt').onclick = exportArt;
+
+  $('btnToolSelect').onclick = () => pickTool('select');
+  $('btnToolErase').onclick = () => pickTool('erase');
+  $('btnUndo').onclick = () => stepHistory(undo, redo);
+  $('btnRedo').onclick = () => stepHistory(redo, undo);
+  const palClick = e => {
+    const rm = e.target.closest('.rm');
+    if (rm) return removeAsset(rm.dataset.rm);
+    const b = e.target.closest('.pal-item');
+    if (b) pickTool(b.dataset.tool, b.dataset.key);
+  };
+  $('tilePalette').onclick = palClick; $('objPalette').onclick = palClick;
+  $('brushSize').onchange = e => { ui.build.size = U.int(e.target.value, 1, 5, 1); };
+  $('optSeveral').onchange = e => { ui.build.several = e.target.checked; };
+  $('optSnap').onchange = e => { ui.build.snap = e.target.checked; };
+  $('optKeep').onchange = e => { ui.build.keep = e.target.checked; };
+  $('propActions').onclick = e => { const b = e.target.closest('button'); if (b && !b.disabled) propAct(b.dataset.act); };
+  $('btnFill').onclick = async () => {
+    if (!canEdit()) return;
+    const k = ui.build.tool === 'tile' ? ui.build.key : null;
+    if (!k) return toast('Pick a ground tile first.', true);
+    if (Object.keys(S.tiles).length && !(await ask('Fill the whole board with this tile? It replaces every painted tile.', 'Fill board'))) return;
+    pushUndo(); S.tiles = {};
+    for (let y = 0; y < S.rows; y++) for (let x = 0; x < S.cols; x++) S.tiles[x + ',' + y] = k;
+    designChanged(); log('You filled the board with a ground tile'); toast('Board filled');
+  };
+  $('btnClearTiles').onclick = async () => {
+    if (!canEdit()) return;
+    if (!Object.keys(S.tiles).length) return toast('No tiles are painted.', true);
+    if (!(await ask('Remove every painted tile? Objects, tokens and walls stay.', 'Clear tiles'))) return;
+    pushUndo(); S.tiles = {}; designChanged(); log('You cleared the painted tiles'); toast('Tiles cleared');
+  };
+  $('btnClearProps').onclick = async () => {
+    if (!canEdit()) return;
+    if (!S.props.length) return toast('No objects are placed.', true);
+    if (!(await ask('Remove all ' + S.props.length + ' placed objects? Tiles, tokens and walls stay.', 'Remove objects'))) return;
+    pushUndo(); S.props = []; ui.psel = null; ui.phover = null; designChanged(); log('You removed all objects'); toast('Objects removed');
+  };
+  $('btnAddTile').onclick = () => { if (canEdit()) $('fileTile').click(); };
+  $('btnAddObj').onclick = () => { if (canEdit()) $('fileObj').click(); };
+  $('fileTile').onchange = e => { const f = [...e.target.files]; e.target.value = ''; importAssets(f, 'tile'); };
+  $('fileObj').onchange = e => { const f = [...e.target.files]; e.target.value = ''; importAssets(f, 'object'); };
+  $('btnImportScene').onclick = () => $('fileScene').click();
+  $('fileScene').onchange = e => { const f = e.target.files[0]; e.target.value = ''; importScene(f); };
+
+  $('btnInitAdd').onclick = initAdd;
+  $('btnNext').onclick = initNext;
+  $('initAsc').onchange = e => { S.initAsc = e.target.checked; changed(); renderInit(); };
+  $('initList').addEventListener('click', e => {
+    const row = e.target.closest('.init-row');
+    if (!row || e.target.tagName === 'INPUT') return;
+    const t = tok(row.dataset.id);
+    if (!t || !canEdit()) return;
+    if (e.target.closest('.rm')) { dropFromInit(t); changed(); renderInit(); log(t.name + ' left initiative'); return; }
+    if (S.initCurrent !== t.id) { S.initCurrent = t.id; changed(); renderInit(); log('Turn: ' + t.name); }
+  });
+  $('initList').addEventListener('change', e => {
+    if (e.target.tagName !== 'INPUT') return;
+    const t = tok(e.target.closest('.init-row').dataset.id);
+    if (!t) return;
+    if (S.ended) { canEdit(); renderInit(); return; }
+    t.init = U.int(e.target.value, 0, 999, t.init);
+    changed(); renderInit();
+  });
+
+  if (window.ResizeObserver) new ResizeObserver(resize).observe(wrap);
+  window.addEventListener('resize', resize);
+  window.addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
+
+  renderLibrary();
+  setTab('notes');
+  refreshLobby();
+  openHelp();
+
+  /* Read-only hooks for checking the app from the console. */
+  B.debug = { state: () => S, view: () => view, visible: () => (S ? computeVisible(tok(ui.sel) ? [tok(ui.sel)] : S.tokens) : null), importText: t => importScene(new File([t], 'scene.json')), addCustomText: t => { $('customBox').value = t; addCustom(); },
+    ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
+})(window.BMF);
