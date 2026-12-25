@@ -4,6 +4,8 @@ Offline battle map for one dungeon master: tokens, walls, doors, fog of war, map
 
 ## Getting started
 
+Use it at https://rathji.github.io/battle-map-forge/ or run it from a copy of this repository.
+
 Open `index.html` in Chrome, Edge, Firefox or Safari. There is nothing to build and nothing to install.
 
 Install and offline caching need a web address. Serve the folder from any static host, or run a local server:
@@ -39,6 +41,7 @@ Everything stays on the device. The app sends nothing anywhere.
 | `js/store.js` | Saved tables in IndexedDB |
 | `js/app.js` | Table state, rendering, input and panels |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline caching and install |
+| `tests/` | Headless Chrome checks. Run them with `node tests/run.mjs` |
 | `docs/` | Design notes and decisions |
 | `NEXT-STEPS.md` | The current plan |
 | `CLAUDE.md` | Operating notes for Claude Code sessions |
