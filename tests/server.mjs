@@ -74,6 +74,12 @@ try {
   r = await call(open.url, 'api/groups', { method: 'PUT', body: { base: g.rev, groups: [{ id: 'g1', name: 'Camp', items: [] }] } });
   ok('groups save from the current revision', r.status === 200 && r.body.rev !== g.rev && (await call(open.url, 'api/groups')).body.groups[0].name === 'Camp');
   ok('groups save from an older revision is refused', (await call(open.url, 'api/groups', { method: 'PUT', body: { base: g.rev, groups: [] } })).status === 409 && (await call(open.url, 'api/groups')).body.groups.length === 1);
+  let s = (await call(open.url, 'api/settings')).body;
+  ok('settings start empty', s.settings === null && typeof s.rev === 'string', s);
+  r = await call(open.url, 'api/settings', { method: 'PUT', body: { base: s.rev, settings: { preset: 'ember', title: 'Camp' } } });
+  ok('settings save from the current revision', r.status === 200 && (await call(open.url, 'api/settings')).body.settings.title === 'Camp');
+  ok('settings save from an older revision is refused', (await call(open.url, 'api/settings', { method: 'PUT', body: { base: s.rev, settings: { title: 'Late' } } })).status === 409);
+  ok('settings must be an object', (await call(open.url, 'api/settings', { method: 'PUT', body: { base: r.body.rev, settings: [1] } })).status === 400);
   ok('groups must be a list', (await call(open.url, 'api/groups', { method: 'PUT', body: { base: r.body.rev, groups: { a: 1 } } })).status === 400);
   ok('delete from an older revision is refused', (await call(open.url, 'api/tables/tab1?base=1', { method: 'DELETE' })).status === 409 && (await call(open.url, 'api/tables')).body.length === 2);
   ok('delete with no revision is refused', (await call(open.url, 'api/tables/tab1', { method: 'DELETE' })).status === 409);
@@ -182,11 +188,34 @@ try {
   ok('display with a wrong key gets nothing', (await bad.ev(`BMF.debug.state()`)) === null && /refused/.test(await bad.ev(`document.getElementById('displayHint').textContent`)));
   bad.errors.length = 0; // the refused feed logs a 401 on purpose
 
+  /* The look chosen on one device reaches the server and the next device. */
+  await a.ev(`BMF.theme.set({ preset: 'frost', accent: '#6fc3df', bg: '#070d14', panel: '#0f1a26', text: '#e2edf6', title: 'Frost Camp' })`); await a.sleep(1100);
+  ok('appearance reaches the server', (await call(site.url, 'api/settings', { token })).body.settings.title === 'Frost Camp');
+  ok('appearance needs the password', (await call(site.url, 'api/settings')).status === 401);
+
+  /* A change that never reached the server is sent at the next start, and leaves the other settings alone. */
+  await a.ev(`(()=>{const p=JSON.parse(localStorage.getItem('bmf.prefs'));p.accent='#123456';localStorage.setItem('bmf.prefs',JSON.stringify(p));localStorage.setItem('bmf.prefs.unsent','["accent"]');})()`);
+  let st = (await call(site.url, 'api/settings', { token })).body;
+  await call(site.url, 'api/settings', { method: 'PUT', token, body: { base: st.rev, settings: Object.assign({}, st.settings, { title: 'Set elsewhere' }) } });
+  await a.goto(site.url); await a.sleep(1500);
+  st = (await call(site.url, 'api/settings', { token })).body.settings;
+  ok('an unsent change is sent at the next start', st.accent === '#123456', st.accent);
+  ok('a setting changed on another device survives it', st.title === 'Set elsewhere' && (await a.ev(`document.getElementById('lobbyTitle').textContent`)) === 'Set elsewhere', st.title);
+  ok('nothing is left unsent', (await a.ev(`localStorage.getItem('bmf.prefs.unsent')`)) === null);
+  /* Two devices change different settings from the same revision. */
+  st = (await call(site.url, 'api/settings', { token })).body;
+  await call(site.url, 'api/settings', { method: 'PUT', token, body: { base: st.rev, settings: Object.assign({}, st.settings, { title: 'Frost Camp' }) } });
+  await a.ev(`BMF.theme.set({ accent: '#6fc3df' })`); await a.sleep(1500);
+  st = (await call(site.url, 'api/settings', { token })).body.settings;
+  ok('a save from an older revision keeps both changes', st.accent === '#6fc3df' && st.title === 'Frost Camp', JSON.stringify([st.accent, st.title]));
+  await a.ev(`document.getElementById('btnContinue').click()`); await a.sleep(900);
+
   /* A second device opens the same table. */
   const b = await launch(9341); browsers.push(b);
   await b.goto(site.url); await b.sleep(600);
   await b.ev(`(()=>{document.getElementById('loginPass').value=${JSON.stringify(secret)};document.getElementById('loginBox').requestSubmit();})()`); await b.sleep(900);
   await b.ev(`document.getElementById('btnGotIt').click()`);
+  ok('second device takes the appearance from the server', (await b.ev(`getComputedStyle(document.documentElement).getPropertyValue('--gold').trim()`)) === '#6fc3df' && (await b.ev(`document.getElementById('lobbyTitle').textContent`)) === 'Frost Camp');
   ok('second device lists the table', /Shared/.test(await b.ev(`document.getElementById('continueInfo').textContent`)), await b.ev(`document.getElementById('continueInfo').textContent`));
   await b.ev(`document.getElementById('btnContinue').click()`); await b.sleep(900);
   ok('second device opens it', (await b.ev(`BMF.debug.state().id`)) === id && (await b.ev(`BMF.debug.state().tokens.length`)) === 6);

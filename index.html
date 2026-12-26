@@ -17,11 +17,14 @@
 <!-- Start screen -->
 <div id="lobby" class="screen lobby">
   <div class="lobby-card">
+    <div id="hero" class="hero">
     <div class="crest" aria-hidden="true">
       <svg viewBox="0 0 64 64" width="64" height="64"><path d="M32 4l22 8v18c0 14-9 24-22 30C19 54 10 44 10 30V12z" fill="#1a1326" stroke="#d4af37" stroke-width="2.5"/><path d="M20 20h24M20 30h24M20 40h24M26 14v32M38 14v32" stroke="#d4af37" stroke-width="1.2" opacity=".7"/><circle cx="32" cy="30" r="5" fill="#d4af37"/></svg>
     </div>
-    <h1>Battle-Map-Forge</h1>
-    <p class="tag">A battle map for one dungeon master. Works offline.</p>
+    <h1 id="lobbyTitle">Battle-Map-Forge</h1>
+    <p id="lobbyTag" class="tag">A battle map for one dungeon master. Works offline.</p>
+    </div>
+    <div class="lobby-body">
     <form id="loginBox" class="login" hidden>
       <label class="field"><span>Server password</span><input id="loginPass" type="password" autocomplete="current-password"></label>
       <p id="loginErr" class="sub" hidden></p>
@@ -40,16 +43,18 @@
       </div>
       <button id="btnUpload" class="btn ghost" hidden></button>
       <button id="btnInstall" class="btn ghost" hidden>Install as an app</button>
+      <button id="btnTheme" class="btn ghost">Appearance</button>
       <button id="btnHow" class="btn ghost">How it works</button>
     </div>
     <p id="storeNote" class="fine">Everything stays on this device. Nothing is sent anywhere.</p>
+    </div>
   </div>
 </div>
 
 <!-- Table screen -->
 <div id="table" class="screen table" hidden>
   <header class="topbar">
-    <div class="brand">Battle-Map-Forge</div>
+    <div class="brand" id="brand">Battle-Map-Forge</div>
     <div class="pill" id="statusPill">Local table</div>
     <div class="who"><span class="role">You — dungeon master</span><span id="whoName" class="pname"></span></div>
   </header>
@@ -152,6 +157,7 @@
           <input id="nameInput" type="text" maxlength="30" autocomplete="off">
         </label>
         <p class="sub">The name is kept for future sessions.</p>
+        <button id="btnTheme2" class="btn">Appearance</button>
         <label class="switch"><input id="fogToggle" type="checkbox"><span class="track"></span><span>Enforce fog of war</span></label>
         <p class="sub">With fog on, Player View darkens every cell that no token can see. Walls, closed doors and tokens block sight. Objects marked in the Build tab block it too.</p>
         <div class="stack">
@@ -316,6 +322,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Initiative.</b> In the Initiative tab, add tokens, edit their rolls and press Next to advance the turn.</li>
         <li><b>Getting around.</b> Drag empty space to pan. Use the mouse wheel, the + and − keys or a two-finger pinch to zoom. Press F to fit the map.</li>
         <li><b>Install.</b> Opened from a web address, the app keeps its own files on this device and then opens without a connection. Chrome, Edge and Android offer "Install as an app" on the start screen. On an iPhone or iPad, use Share, then Add to Home Screen.</li>
+        <li><b>Appearance.</b> The Appearance button on the start screen and in the Session tab picks a theme, custom colours, heading lettering, a campaign title and a banner image.</li>
         <li><b>Saving.</b> Every table saves on this device as you play. The start screen lists the saved tables, and Continue opens the latest one. Name a table in the Session tab.</li>
       </ul>
     </div>
@@ -332,11 +339,50 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
   </div>
 </div>
 
+<div id="themeBack" class="modal-back" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="themeTitle">
+    <h2 id="themeTitle">Appearance</h2>
+    <div class="theme-body">
+      <div class="lib-title">Theme</div>
+      <div id="themeGrid" class="theme-grid"></div>
+      <div class="lib-title">Colours</div>
+      <div class="swatches">
+        <label class="field"><span>Accent</span><input id="thAccent" type="color"></label>
+        <label class="field"><span>Background</span><input id="thBg" type="color"></label>
+        <label class="field"><span>Panels</span><input id="thPanel" type="color"></label>
+        <label class="field"><span>Text</span><input id="thText" type="color"></label>
+      </div>
+      <label class="field"><span>Heading lettering</span>
+        <select id="thFont">
+          <option value="serif">Carved serif</option>
+          <option value="book">Book serif</option>
+          <option value="sans">Plain sans</option>
+          <option value="mono">Typewriter</option>
+        </select>
+      </label>
+      <div class="lib-title">Banner</div>
+      <label class="field"><span>Campaign title</span><input id="thTitle" type="text" maxlength="40" autocomplete="off" placeholder="Battle-Map-Forge"></label>
+      <div id="thPrev" class="banner-prev">No banner image</div>
+      <div class="row">
+        <button id="thPick" class="btn sm">Choose banner image</button>
+        <button id="thDrop" class="btn sm danger" hidden>Remove banner</button>
+        <input id="thFile" type="file" accept="image/*" hidden>
+      </div>
+      <p id="thNote" class="sub">The start screen and the bar above the map show the banner and the title.</p>
+    </div>
+    <div class="modal-actions">
+      <button id="thReset" class="btn">Reset to default</button>
+      <button id="thDone" class="btn gold">Done</button>
+    </div>
+  </div>
+</div>
+
 <script src="js/data.js"></script>
 <script src="js/maps.js"></script>
 <script src="js/kit.js"></script>
 <script src="js/io.js"></script>
 <script src="js/store.js"></script>
+<script src="js/theme.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
