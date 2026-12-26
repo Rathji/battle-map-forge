@@ -109,7 +109,7 @@ try {
   refused = '';
   try { options(['--public-url'], { BMF_PUBLIC_URL: 'http://192.168.1.20:9000/' }); } catch (e) { refused = e.message; }
   ok('refuses a public address option with no value', /--public-url needs/.test(refused), refused);
-  ok('public address drops index.html', options(['--public-url', 'http://192.168.1.20:9000/map/index.html'], {}).publicUrl === 'http://192.168.1.20:9000/map/');
+  ok('public address drops index.html', options(['--public-url', 'http://192.168.1.20:9000/map/index.html'], {}).publicUrl === 'http://192.168.1.20:9000/map/' && options(['--public-url', 'http://192.168.1.20:9000/myindex.html'], {}).publicUrl === 'http://192.168.1.20:9000/myindex.html/');
   ok('public address host is answered to', options(['--public-url', 'https://Map.Example.org/'], {}).allow.join() === 'map.example.org' && options(['--public-url', 'http://localhost:8777/'], {}).allow.length === 0 && options(['--public-url', 'http://map.example.org/', '--allow-host', 'map.example.org'], {}).allow.length === 1);
   refused = '';
   try { await create(options(['--public-url', 'http://map.example.org/', '--port', '0', '--data', open.data], {})); } catch (e) { refused = e.message; }

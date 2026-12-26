@@ -33,7 +33,7 @@ function options(argv, env) {
     let u = null;
     try { u = new URL(o.publicUrl); } catch (e) { /* refused below */ }
     if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error('--public-url needs an address such as http://192.168.1.20:8777/');
-    o.publicUrl = u.origin + u.pathname.replace(/index\.html$/, '').replace(/\/*$/, '/');
+    o.publicUrl = u.origin + u.pathname.replace(/\/index\.html$/, '/').replace(/\/*$/, '/');
     /* A server that listens only on this computer must answer to that name too, and the password rule for extra host names then applies. */
     const name = u.hostname.replace(/^\[|\]$/g, '');
     if (LOOPBACK.indexOf(name) < 0 && o.allow.indexOf(name) < 0) o.allow.push(name);

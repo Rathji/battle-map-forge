@@ -89,6 +89,6 @@ The server refuses `--allow-host` with no password, because the proxy lets other
 - Changing the password ends every sign-in and changes the display address.
 - One password covers everything. There are no user accounts.
 - Ten wrong passwords from one address block sign-in from it for 5 minutes.
-- A server that listens only on this computer answers only to the names `localhost`, `127.0.0.1` and `::1`, plus any name given with `--allow-host`.
+- A server that listens only on this computer answers only to the names `localhost`, `127.0.0.1` and `::1`, plus any name given with `--allow-host` or `--public-url`.
 - The server holds at most 200 tables, and one table may be at most 64 MB.
 - A browser treats `http://` on a network address as not secure, so install and offline caching work only at `localhost` or behind HTTPS.
