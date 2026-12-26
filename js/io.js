@@ -23,7 +23,8 @@
       ended: !!S.ended,
       tiles: Object.assign({}, S.tiles),
       props: S.props.map(p => Object.assign({}, p)),
-      assets: S.assets.map(a => Object.assign({}, a))
+      assets: S.assets.map(a => Object.assign({}, a)),
+      rules: S.rules
     };
   }
 
@@ -43,7 +44,7 @@
       tokens: S.tokens.map(t => ({
         name: t.name, position: { x: t.x, y: t.y }, size: { x: t.w, y: t.h }, hp: t.hp, vision: t.vision, color: t.color,
         image: isWebAddress(t.img) ? t.img : (t.img && t.img.indexOf('lib:') === 0 ? t.img : ''),
-        initiative: t.init, in_tracker: t.inInit, current: S.initCurrent === t.id
+        initiative: t.init, in_tracker: t.inInit, current: S.initCurrent === t.id, stat_block: t.sb || ''
       })),
       image: imageBase64 || ''
     };
@@ -127,7 +128,7 @@
       id: typeof n.id === 'string' ? n.id : U.uid(), name: String(n.name || 'Dungeon Master').slice(0, 30), text: n.text.slice(0, 400), t: U.num(n.t, Date.now())
     }));
     const design = B.kit.clean(raw.design, cols, rows);
-    return {
+    const res = {
       kind, label, notes,
       scene: {
         name: typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '',
@@ -135,6 +136,9 @@
         map: raw.map, fog: !!raw.fog, initCurrent: cur, initAsc: !!raw.initAsc, notes: notesList, ended: !!raw.ended
       }
     };
+    /* Only a Battle-Map-Forge file says which rules its table used. Any other file leaves the table's rules as they are. */
+    if (raw.rules === '5.1' || raw.rules === '5.2') res.scene.rules = raw.rules;
+    return res;
   }
 
   function parseNative(o) {
@@ -148,7 +152,7 @@
     return finish('native', 'Battle-Map-Forge', {
       cols: side(o.board.cols, 'column count'), rows: side(o.board.rows, 'row count'),
       tokens: o.tokens, walls: o.walls, map, fog: o.fog, initCurrent: init.current, initAsc: init.lowFirst, notes: o.notes, ended: o.ended,
-      design: { tiles: o.tiles, props: o.props, assets: o.assets }, name: o.name
+      design: { tiles: o.tiles, props: o.props, assets: o.assets }, name: o.name, rules: o.rules
     }, []);
   }
 
@@ -185,7 +189,7 @@
       if (t.in_tracker) anyInit = true;
       return {
         id, name: t.name, x: U.num(pos.x, 0) - ox, y: U.num(pos.y, 0) - oy, w: size.x || t.w, h: size.y || t.h,
-        hp: t.hp, vision: t.vision, color: t.color, img: t.image || t.img || '', init: t.initiative, inInit: !!t.in_tracker
+        hp: t.hp, vision: t.vision, color: t.color, img: t.image || t.img || '', init: t.initiative, inInit: !!t.in_tracker, sb: t.stat_block
       };
     });
     let map = { id: 'dungeon', name: 'Dungeon', src: null };

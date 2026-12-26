@@ -22,7 +22,7 @@ Known gap: on the player display, fog uses every token's sight, so a monster tok
 
 Nothing to build. Open `index.html`, or serve the folder with `python -m http.server 8765` to exercise the service worker and install.
 
-Run every browser check with `node tests/run.mjs`. It needs Node 22 or later and Chrome. It serves the repository on port 8799, drives headless Chrome through nine suites and prints one total. The count on 2026-12-26 was 556 passed, 0 failed. The `server` suite starts its own servers on free ports with temporary data folders.
+Run every browser check with `node tests/run.mjs`. It needs Node 22 or later and Chrome. It serves the repository on port 8799, drives headless Chrome through ten suites and prints one total. The count on 2026-12-26 was 672 passed, 0 failed. The `server` suite starts its own servers on free ports with temporary data folders.
 
 Start the server by hand with `node server/server.js`, then open `http://localhost:8777/`. Run one suite with `node tests/run.mjs doors-undo`. Set `CHROME_PATH` when Chrome is not in its default Windows folder, and `BMF_PORT` to change the port.
 
@@ -38,6 +38,7 @@ Add checks to the suite that covers the area, or add a suite and list it in `tes
 - No sound or music.
 - It must keep working from `file://` with no server.
 - The repository is public. Keep names, email addresses, local paths and keys out of every file and commit message.
+- Monster text in the repository comes only from SRD 5.1 and SRD 5.2 (CC BY 4.0), through `node tools/build-srd.mjs <dnd5e checkout>`. That script writes `js/srd51.js` and `js/srd52.js`; never edit them by hand. Rulebook text, a user's imported stat blocks and third-party token art never enter the repository, tests included. Tests use invented creatures.
 - `sw.js` lists the app's files in `FILES`. Add a new app file there, and raise `CACHE` when a stored copy must be dropped.
 
 ## Working rules

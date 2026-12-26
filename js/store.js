@@ -122,6 +122,29 @@
     rev: id => revs.get(id),
     setRev(id, rev) { if (Number.isInteger(rev)) revs.set(id, rev); else revs.delete(id); }
   };
+  /* One named document kept on this device apart from the tables, such as the user's own stat blocks. */
+  const DOC = '~doc.', LS_DOC = 'bmf.doc.';
+  local.getDoc = async function (name) {
+    const d = await open();
+    if (d) return (await run(d, 'readonly', t => t.objectStore(DATA).get(DOC + name))) || null;
+    try { return JSON.parse(localStorage.getItem(LS_DOC + name)); } catch (e) { return null; }
+  };
+  local.putDoc = async function (name, value) {
+    const d = await open();
+    if (d) return run(d, 'readwrite', t => { t.objectStore(DATA).put(value, DOC + name); });
+    localStorage.setItem(LS_DOC + name, JSON.stringify(value));
+  };
+  /* Reads a document, passes it through fn and stores the result, all inside one transaction. Resolves to what was stored. */
+  local.mergeDoc = async function (name, fn) {
+    const d = await open();
+    let out;
+    if (d) { await run(d, 'readwrite', t => { const s = t.objectStore(DATA), g = s.get(DOC + name); g.onsuccess = () => { out = fn(g.result || null); s.put(out, DOC + name); }; }); return out; }
+    let old = null;
+    try { old = JSON.parse(localStorage.getItem(LS_DOC + name)); } catch (e) { /* nothing stored */ }
+    out = fn(old);
+    localStorage.setItem(LS_DOC + name, JSON.stringify(out));
+    return out;
+  };
   local.add = local.save; local.rev = () => undefined; local.setRev = () => {};
 
   B.dbLocal = local;

@@ -85,6 +85,12 @@ try {
   r = await call(open.url, 'api/journal', { method: 'PUT', body: { base: j.rev, journal: { entries: [{ id: 'n1', title: 'Night one', date: '2026-01-01', text: 'x', updated: 1 }] } } });
   ok('journal saves from the current revision', r.status === 200 && (await call(open.url, 'api/journal')).body.journal.entries[0].title === 'Night one');
   ok('journal save from an older revision is refused', (await call(open.url, 'api/journal', { method: 'PUT', body: { base: j.rev, journal: { entries: [] } } })).status === 409);
+  let mo = (await call(open.url, 'api/monsters')).body;
+  ok('the monster library starts empty', mo.monsters === null && typeof mo.rev === 'string', mo);
+  const mr = await call(open.url, 'api/monsters', { method: 'PUT', body: { base: mo.rev, monsters: { entries: [{ id: 'm1', kind: 'block', n: 'Tin Soldier', ac: 15, hp: 19, updated: 1 }] } } });
+  ok('the monster library saves from the current revision and refuses an older one', mr.status === 200 && (await call(open.url, 'api/monsters')).body.monsters.entries[0].n === 'Tin Soldier' && (await call(open.url, 'api/monsters', { method: 'PUT', body: { base: mo.rev, monsters: { entries: [] } } })).status === 409);
+  ok('the monster library must hold a list of at most 4000 entries', (await call(open.url, 'api/monsters', { method: 'PUT', body: { base: mr.body.rev, monsters: { entries: 'x' } } })).status === 400 && (await call(open.url, 'api/monsters', { method: 'PUT', body: { base: mr.body.rev, monsters: { entries: Array.from({ length: 4001 }, (x, i) => ({ id: 'e' + i })) } } })).status === 400);
+  r = (await call(open.url, 'api/journal')).body; r = { body: r };
   ok('journal must hold a list of notes', (await call(open.url, 'api/journal', { method: 'PUT', body: { base: r.body.rev, journal: { entries: 'x' } } })).status === 400 && (await call(open.url, 'api/journal', { method: 'PUT', body: { base: r.body.rev, journal: { entries: [1] } } })).status === 400);
   ok('an unknown document name is not found', (await call(open.url, 'api/constructor')).status === 404 && (await call(open.url, 'api/secret')).status === 404);
   r = await call(open.url, 'api/tables/tabm', { method: 'PUT', body: { meta: { id: 'tabm', name: 'Mapped', map: 'meadow' }, data: { id: 'tabm' } } });
@@ -234,6 +240,17 @@ try {
   notes = (await call(site.url, 'api/journal', { token })).body.journal.entries;
   ok('a note save from an older revision keeps both devices\' notes', notes.length === 2 && notes.some(n => n.title === 'From the tablet') && notes.some(n => /Two fled/.test(n.text)), JSON.stringify(notes.map(n => n.title)));
   ok('the other device\'s note shows here', (await a.ev(`BMF.journal.entries().length`)) === 2);
+  /* The user's own stat blocks reach the server, and two devices' additions both survive. */
+  ok('the monster library needs the password', (await call(site.url, 'api/monsters')).status === 401);
+  await a.ev(`(()=>{BMF.mon.open();document.getElementById('monNew').click();document.getElementById('meName').value='Brass Sentinel';document.getElementById('meSave').click()})()`); await a.sleep(1400);
+  let lib = (await call(site.url, 'api/monsters', { token })).body;
+  ok('a stat block reaches the server', lib.monsters.entries.length === 1 && lib.monsters.entries[0].n === 'Brass Sentinel' && (await a.ev(`document.getElementById('monNote').textContent`)) === 'Saved on the server.', await a.ev(`document.getElementById('monNote').textContent`));
+  await call(site.url, 'api/monsters', { method: 'PUT', token, body: { base: lib.rev, monsters: { entries: lib.monsters.entries.concat([{ id: 'tablet1', kind: 'block', n: 'From the tablet', ac: 11, hp: 5, updated: Date.now() }]) } } });
+  await a.ev(`(()=>{document.getElementById('monBackBtn').click();document.getElementById('monNew').click();document.getElementById('meName').value='Clay Ox';document.getElementById('meSave').click()})()`); await a.sleep(1700);
+  lib = (await call(site.url, 'api/monsters', { token })).body.monsters.entries;
+  ok('a library save from an older revision keeps both devices\' stat blocks', lib.length === 3 && ['Brass Sentinel', 'From the tablet', 'Clay Ox'].every(n => lib.some(e => e.n === n)) && (await a.ev(`BMF.mon.entries().length`)) === 3, lib.map(e => e.n));
+  ok('the data folder holds the library as its own file', readdirSync(site.data).includes('monsters.json'));
+  await a.ev(`BMF.mon.close()`);
 
   /* A second device opens the same table. */
   const b = await launch(9341); browsers.push(b);

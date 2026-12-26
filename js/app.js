@@ -40,8 +40,10 @@
   let bgImg = null;
   const phone = window.matchMedia('(max-width: 860px)');
 
+  /* The rules a new table uses for built-in monsters: the last choice made in the monster library, else the 2024 set. */
+  function defaultRules() { try { return localStorage.getItem('bmf.rules') === '5.1' ? '5.1' : '5.2'; } catch (e) { return '5.2'; } }
   function blank() {
-    return { v: 1, id: U.uid(), name: DEFAULT_NAME, cols: 22, rows: 17, tokens: [], walls: [], map: { id: 'dungeon', name: 'Dungeon', src: null }, fog: false, initCurrent: null, initAsc: false, notes: [], ended: false, log: [], tiles: {}, props: [], assets: [] };
+    return { v: 1, id: U.uid(), name: DEFAULT_NAME, cols: 22, rows: 17, tokens: [], walls: [], map: { id: 'dungeon', name: 'Dungeon', src: null }, fog: false, initCurrent: null, initAsc: false, notes: [], ended: false, log: [], tiles: {}, props: [], assets: [], rules: defaultRules() };
   }
   const tok = id => (id && S ? S.tokens.find(t => t.id === id) : null) || null;
 
@@ -96,6 +98,7 @@
         name: (typeof o.name === 'string' && o.name.trim().slice(0, 40)) || DEFAULT_NAME,
         cols, rows, tokens: o.tokens.map(t => U.token(t, cols, rows)),
         map: o.map && o.map.id ? o.map : b.map,
+        rules: o.rules === '5.1' || o.rules === '5.2' ? o.rules : b.rules,
         notes: Array.isArray(o.notes) ? o.notes : [], log: Array.isArray(o.log) ? o.log : []
       }, K.clean(o, cols, rows));
     } catch (e) { return null; }
@@ -143,7 +146,7 @@
   /* What players may see, as one message. sent remembers which images the receiver already holds. */
   function displayMsg(sent) {
     const msg = { bmf: 'state', table: S.id, measure: ui.measure, S: { cols: S.cols, rows: S.rows, walls: S.walls, fog: S.fog, initCurrent: S.initCurrent, initAsc: S.initAsc, tiles: S.tiles, props: S.props,
-      tokens: S.tokens.map(t => Object.assign({}, t, { hp: 0 })), map: { id: S.map.id } } };
+      tokens: S.tokens.map(t => Object.assign({}, t, { hp: 0, sb: '' })), map: { id: S.map.id } } };
     if (sent.src !== S.map.src) { msg.src = S.map.src || null; sent.src = S.map.src; }
     const akey = S.assets.map(a => a.id).join();
     if (sent.akey !== akey) { msg.assets = S.assets; sent.akey = akey; }
@@ -329,7 +332,7 @@
     $('btnGotIt').focus();
   }
   function closeHelp() { $('helpDlg').hidden = true; $('modalBack').hidden = true; }
-  const modalOpen = () => !$('modalBack').hidden || B.theme.isOpen() || B.journal.isOpen();
+  const modalOpen = () => !$('modalBack').hidden || B.theme.isOpen() || B.journal.isOpen() || B.mon.isOpen();
 
   function log(text) {
     S.log.push({ t: Date.now(), text });
@@ -1445,7 +1448,11 @@
     if (endDesign(g, cancelled)) { /* a build gesture, already finished */ }
     else if (g.type === 'measure') { if (!g.moved && !cancelled) setMeasure(null); }
     else if (g.type === 'pan') { const q = sp(e); if (g.door && !cancelled && Math.hypot(q.x - g.sx, q.y - g.sy) < 5) toggleDoor(g.door); }
-    else if (g.type === 'drag' && g.moved && !cancelled) {
+    else if (g.type === 'drag' && !g.moved && !cancelled) {
+      /* A second press on the same token within half a second opens its sheet. */
+      const now = Date.now();
+      if (lastTap.id === g.tok && now - lastTap.at < 500) { lastTap.id = null; B.mon.sheet(g.tok); } else { lastTap.id = g.tok; lastTap.at = now; }
+    } else if (g.type === 'drag' && g.moved && !cancelled) {
       const t = tok(g.tok);
       if (t) {
         const nx = U.clamp(Math.round(g.fx), 0, S.cols - t.w), ny = U.clamp(Math.round(g.fy), 0, S.rows - t.h);
@@ -1583,6 +1590,25 @@
     if (added.length) { designChanged(); renderInit(); }
     return added;
   }
+  const lastTap = { id: null, at: 0 };
+  /* Changes one token from its sheet, as one step for Undo. */
+  function updateToken(id, patch) {
+    const i = S.tokens.findIndex(t => t.id === id);
+    if (i < 0) return;
+    const old = S.tokens[i], next = U.token(Object.assign({}, old, patch), S.cols, S.rows);
+    if (JSON.stringify(old) === JSON.stringify(next)) return;
+    pushUndo(); S.tokens[i] = next;
+    designChanged(); renderInit(); updateBanner(); requestRender();
+    log('You changed ' + next.name);
+  }
+  /* What the monster library and the token sheet may do to the open table. */
+  B.table = {
+    active: () => active && !!S && !DISPLAY, canEdit, toast, addTokens, update: updateToken,
+    token: id => { const t = tok(id); return t ? Object.assign({}, t) : null; },
+    selected: () => { const t = tok(ui.sel); return t ? Object.assign({}, t) : null; },
+    rules: () => S.rules,
+    setRules(v) { if ((v === '5.1' || v === '5.2') && S.rules !== v) { S.rules = v; changed(); } }
+  };
   function addFromLibrary(key) {
     const it = B.libItem(key);
     if (!it || !canEdit()) return;
@@ -1919,7 +1945,7 @@
       }
     }
     if (!S) return;
-    S = Object.assign(blank(), sc, { log: S.log, id: S.id, name: sc.name || S.name });
+    S = Object.assign(blank(), { rules: S.rules }, sc, { log: S.log, id: S.id, name: sc.name || S.name });
     rpos.clear(); ui.sel = null; ui.hover = null; ui.hoverWall = null; gesture = null; fogKey = '';
     resetDesign();
     ver++; refreshBg(); fit(); renderAll();
@@ -2184,7 +2210,7 @@
   async function serverReady() {
     const info = B.net.info;
     $('loginBox').hidden = true; lobbyActions.hidden = false;
-    B.theme.sync(); B.journal.sync();
+    B.theme.sync(); B.journal.sync(); B.mon.sync();
     $('storeNote').textContent = 'Tables are saved on the server at ' + location.host + '. Nothing is sent anywhere else.';
     await fetchGroups();
     await migrate(); await refreshLobby();
@@ -2231,5 +2257,5 @@
 
   /* Read-only hooks for checking the app from the console. */
   B.debug = { state: () => S, view: () => view, visible: () => (S ? computeVisible(tok(ui.sel) ? [tok(ui.sel)] : S.tokens) : null), importText: t => importScene(new File([t], 'scene.json')), addCustomText: t => { $('customBox').value = t; addCustom(); },
-    tables: () => B.db.list(), groups: () => groups, storeGroups, clip: () => clip, measure: () => (ui.measure ? Object.assign({ info: measureInfo(ui.measure) }, ui.measure) : null), display: () => disp, ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S) };
+    tables: () => B.db.list(), groups: () => groups, storeGroups, clip: () => clip, measure: () => (ui.measure ? Object.assign({ info: measureInfo(ui.measure) }, ui.measure) : null), display: () => disp, ui: () => ui, history: () => [undo.length, redo.length], importAssets, native: () => B.io.exportNative(S), picture: () => displayMsg({ src: undefined, akey: null }) };
 })(window.BMF);
