@@ -14,7 +14,7 @@ const LOOPBACK = ['127.0.0.1', '::1', 'localhost'];
 const plain = v => !!v && typeof v === 'object' && !Array.isArray(v);
 /* Whole-server documents and the shape each must have. */
 const entries = max => v => plain(v) && Array.isArray(v.entries) && v.entries.length <= max && v.entries.every(plain);
-const DOCS = { settings: plain, journal: entries(600), monsters: entries(2000) };
+const DOCS = { settings: plain, journal: entries(600), monsters: entries(4000) };
 /* The journal may hold 600 notes of 16000 characters, and one character can take 4 bytes. */
 const DOC_BODY = { settings: MAX_GROUP_BODY, journal: MAX_BODY, monsters: MAX_BODY };
 

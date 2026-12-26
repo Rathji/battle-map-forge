@@ -5,7 +5,8 @@
   const B = window.BMF = window.BMF || {};
   const U = B.util;
   const $ = id => document.getElementById(id);
-  const MAX = 2000, MAX_TEXT = 20000, MAX_IMG = 400000, PREF = 'bmf.rules';
+  /* A device adds entries up to MAX_LIVE. The stored list may hold MAX, which leaves room for removal markers and for two devices' additions merged. */
+  const MAX = 4000, MAX_LIVE = 2000, MAX_TEXT = 20000, MAX_IMG = 400000, PREF = 'bmf.rules';
   const ID = /^[A-Za-z0-9_-]{1,60}$/, IMG = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/, CR = /^[0-9/.]{0,6}$/;
   const RULES = { '5.1': { file: 'js/srd51.js', label: '2014 rules (SRD 5.1)' }, '5.2': { file: 'js/srd52.js', label: '2024 rules (SRD 5.2)' } };
   const CELLS = { Tiny: 1, Small: 1, Medium: 1, Large: 2, Huge: 3, Gargantuan: 4 };
@@ -54,11 +55,11 @@
   const ready = (async () => {
     try { const d = await B.dbLocal.getDoc('monsters'); E = merge(E, d && d.entries); } catch (e) { /* nothing stored, or storage is unavailable */ }
   })();
-  /* Another tab may have stored entries since this one read them, so the stored copy is merged in before it is replaced. */
+  /* Another tab may have stored entries since this one read them. The stored copy is read, merged and replaced inside one transaction, so two tabs saving together both keep their entries. */
   const keepLocal = () => ready.then(async () => {
-    const d = await B.dbLocal.getDoc('monsters').catch(() => null), merged = merge(E, d && d.entries);
+    const mine = E, stored = await B.dbLocal.mergeDoc('monsters', d => ({ entries: merge(mine, d && d.entries) }));
+    const merged = merge(E, stored && stored.entries); // E may have changed while the store was busy
     if (!same(merged, E)) { E = merged; renderList(); }
-    await B.dbLocal.putDoc('monsters', { entries: E });
   }).then(() => true, () => false);
 
   function push() {
@@ -100,7 +101,7 @@
   }
   /* Adds or replaces one entry. A full library refuses a new one, since making room would drop another without a trace. */
   function put(entry) {
-    if (!E.some(x => x.id === entry.id && !x.deleted) && E.filter(x => !x.deleted).length >= MAX) { note('The library holds ' + MAX + ' entries, which is its limit. Delete one first.', true); return false; }
+    if (!E.some(x => x.id === entry.id && !x.deleted) && E.filter(x => !x.deleted).length >= MAX_LIVE) { note('The library holds ' + MAX_LIVE + ' entries, which is its limit. Delete one first.', true); return false; }
     E = clean([Object.assign({}, entry, { updated: stamp() })].concat(E.filter(x => x.id !== entry.id)));
     save();
     return true;
@@ -193,6 +194,8 @@
     };
   }
   const plainName = l => l.replace(/^[#>\s]+/, '').replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  /* Headings that belong inside a stat block. */
+  const PARTS = /^(traits|actions|bonus actions|reactions|legendary actions|mythic actions|lair actions|regional effects|spellcasting|innate spellcasting|description|tactics|abilities|defen[cs]es?|offen[cs]e|statistics)$/i;
   const statLike = t => /Armor Class|\bAC\b/i.test(t) && /Hit Points|\bHP\b/i.test(t);
   /* Text becomes one stat block, or several when it holds marked stat blocks or headed sections that each read like one. */
   function parseText(text) {
@@ -215,12 +218,14 @@
     const heads = [];
     lines.forEach((l, i) => { if (/^#{1,6}\s+\S/.test(l)) heads.push(i); });
     if (heads.length > 1) {
-      /* A heading starts a stat block when the lines right under it hold the numbers. The block runs to the next such heading, or to a heading of a higher level.
-         Headings inside it, such as Actions, stay part of it. */
+      /* A heading starts a stat block when the lines right under it hold the numbers, or when its whole section does and no heading inside it starts one.
+         The block runs to the next starting heading, to a higher heading, or to a heading of its own level that is not a usual part of a stat block. */
       const level = i => /^#+/.exec(lines[i])[0].length;
-      const starts = heads.filter((h, k) => statLike(lines.slice(h + 1, k + 1 < heads.length ? heads[k + 1] : lines.length).join('\n')));
+      const sectionEnd = k => { const x = heads.find(h => h > heads[k] && level(h) <= level(heads[k])); return x === undefined ? lines.length : x; };
+      const direct = heads.map((h, k) => statLike(lines.slice(h + 1, k + 1 < heads.length ? heads[k + 1] : lines.length).join('\n')));
+      const starts = heads.filter((h, k) => direct[k] || (statLike(lines.slice(h + 1, sectionEnd(k)).join('\n')) && !heads.some((x, j) => x > h && x < sectionEnd(k) && direct[j])));
       for (const h of starts) {
-        const stop = heads.find(x => x > h && (starts.indexOf(x) >= 0 || level(x) < level(h)));
+        const stop = heads.find(x => x > h && (starts.indexOf(x) >= 0 || level(x) < level(h) || (level(x) === level(h) && !PARTS.test(plainName(lines[x])))));
         out.push(fromText(lines.slice(h + 1, stop === undefined ? lines.length : stop).join('\n'), plainName(lines[h])));
       }
       if (out.length) return out;
@@ -253,7 +258,7 @@
     return parseText(t);
   }
   function importBlocks(list) {
-    const room = MAX - E.filter(e => !e.deleted).length, take = list.slice(0, Math.max(0, room));
+    const room = MAX_LIVE - E.filter(e => !e.deleted).length, take = list.slice(0, Math.max(0, room));
     let at = stamp();
     const added = clean(take.map(b => Object.assign({}, b, { id: newId() + (at % 1000), kind: 'block', updated: at++, cr: String(b.cr || '') })));
     const saved = added.length ? (E = clean(added.concat(E)), save()) : Promise.resolve();
@@ -413,7 +418,7 @@
     if (!found.length) { $('miNote').textContent = 'No stat block found. Paste text with a name on its first line, or choose a text or JSON file.'; $('miNote').classList.add('err'); return; }
     const r = importBlocks(found);
     $('miNote').classList.toggle('err', !r.added);
-    $('miNote').textContent = 'Imported ' + r.added + (r.added === 1 ? ' stat block.' : ' stat blocks.') + (r.skipped ? ' ' + r.skipped + ' did not fit: the library holds ' + MAX + ' entries.' : '');
+    $('miNote').textContent = 'Imported ' + r.added + (r.added === 1 ? ' stat block.' : ' stat blocks.') + (r.skipped ? ' ' + r.skipped + ' did not fit: the library holds ' + MAX_LIVE + ' entries.' : '');
     if (r.added) { $('miText').value = ''; $('miFile').value = ''; $('monSource').value = 'own'; $('monSearch').value = ''; $('monCr').value = ''; showList(); await r.saved; if (!$('monNote').classList.contains('err')) note('Imported ' + r.added + (r.added === 1 ? ' stat block.' : ' stat blocks.') + ' ' + $('monNote').textContent); }
   }
   function open(opt) {
