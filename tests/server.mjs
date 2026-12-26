@@ -230,7 +230,7 @@ try {
   ok('a session note reaches the server', notes.journal.entries.length === 1 && notes.journal.entries[0].title === 'Camp at the ford');
   /* Another device adds a note from the same revision; this device then edits its own. Both must survive. */
   await call(site.url, 'api/journal', { method: 'PUT', token, body: { base: notes.rev, journal: { entries: notes.journal.entries.concat([{ id: 'other1', title: 'From the tablet', date: '2026-02-02', text: 'Hi', updated: Date.now() }]) } } });
-  await a.ev(`(()=>{document.querySelector('#jList .jrow, #dashNotes .jrow');BMF.journal.open();document.querySelector('#jList .jrow').click();document.getElementById('jText').value='Wolves at dusk. Two fled.';document.getElementById('jText').dispatchEvent(new Event('input'));document.getElementById('jDone').click()})()`); await a.sleep(1600);
+  await a.ev(`(()=>{BMF.journal.open();document.querySelector('#jList .jrow').click();document.getElementById('jText').value='Wolves at dusk. Two fled.';document.getElementById('jText').dispatchEvent(new Event('input'));document.getElementById('jDone').click()})()`); await a.sleep(1600);
   notes = (await call(site.url, 'api/journal', { token })).body.journal.entries;
   ok('a note save from an older revision keeps both devices\' notes', notes.length === 2 && notes.some(n => n.title === 'From the tablet') && notes.some(n => /Two fled/.test(n.text)), JSON.stringify(notes.map(n => n.title)));
   ok('the other device\'s note shows here', (await a.ev(`BMF.journal.entries().length`)) === 2);

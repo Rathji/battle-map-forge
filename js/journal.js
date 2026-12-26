@@ -4,7 +4,8 @@
   'use strict';
   const B = window.BMF = window.BMF || {};
   const $ = id => document.getElementById(id);
-  const KEY = 'bmf.journal', MAX = 400, MAX_TEXT = 16000;
+  /* A device adds notes up to MAX_LIVE. The stored list may hold MAX, which leaves room for removal markers and for two devices' notes merged. */
+  const KEY = 'bmf.journal', MAX = 600, MAX_LIVE = 300, MAX_TEXT = 16000;
   const ID = /^[A-Za-z0-9_-]{1,40}$/, DATE = /^\d{4}-\d{2}-\d{2}$/;
 
   const today = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); };
@@ -22,7 +23,7 @@
         date: typeof e.date === 'string' && DATE.test(e.date) ? e.date : today(), text: typeof e.text === 'string' ? e.text.slice(0, MAX_TEXT) : ''
       });
     }
-    /* Past the limit, the oldest removal markers go first, then the oldest notes. */
+    /* Past the limit, which only a merge of two full journals can reach, the oldest removal markers go first, then the oldest notes. */
     out.sort((a, b) => (a.deleted ? 1 : 0) - (b.deleted ? 1 : 0) || b.updated - a.updated);
     return out.slice(0, MAX);
   }
@@ -35,7 +36,22 @@
   const same = (a, b) => JSON.stringify(a.slice().sort((x, y) => x.id < y.id ? -1 : 1)) === JSON.stringify(b.slice().sort((x, y) => x.id < y.id ? -1 : 1));
 
   let J = (() => { try { return clean((JSON.parse(localStorage.getItem(KEY) || 'null') || {}).entries); } catch (e) { return []; } })();
-  let rev, synced = false, timer = 0, sending = null, cur = null, fromList = true, armed = 0;
+  let rev, synced = false, timer = 0, sending = null, cur = null, fromList = true, armed = 0, typed = false;
+  /* A stamp later than this device's clock and later than every stamp seen, so an edit made after reading another device's copy always counts as newer, whatever that device's clock said. */
+  const stamp = () => J.reduce((m, e) => Math.max(m, e.updated + 1), Date.now());
+  /* Takes a merged journal. When another device or tab changed the note open here after the user typed in it, the user's version is kept as a note of its own. */
+  function adopt(next) {
+    const mine = cur && J.find(x => x.id === cur);
+    J = next;
+    const theirs = mine && J.find(x => x.id === cur);
+    if (!mine || mine.deleted || !theirs || theirs.updated === mine.updated) return;
+    if (typed && (theirs.deleted || theirs.text !== mine.text || theirs.title !== mine.title)) {
+      J = clean([{ id: newId(), title: (mine.title + ' (this device)').slice(0, 80), date: mine.date, text: mine.text, updated: stamp() }].concat(J));
+      status('Another device changed this note. The version typed here is kept as a separate note.', true);
+    }
+    typed = false;
+    if (theirs.deleted) showList(); else fill(theirs);
+  }
   const live = () => J.filter(e => !e.deleted).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.updated - a.updated));
   const keepLocal = () => { try { localStorage.setItem(KEY, JSON.stringify({ entries: J })); return true; } catch (e) { return false; } };
   const status = (text, bad) => { const n = $('jSaved'); if (n) { n.textContent = text; n.classList.toggle('err', !!bad); } };
@@ -47,15 +63,16 @@
     sending = (async () => {
       for (let tries = 0; tries < 3; tries++) {
         try {
-          if (!synced) { const r = await B.net.api('journal'); rev = r.rev; J = merge(J, r.journal && r.journal.entries); synced = true; keepLocal(); render(); }
+          if (!synced) { const r = await B.net.api('journal'); rev = r.rev; adopt(merge(J, r.journal && r.journal.entries)); synced = true; keepLocal(); renderLists(); }
           const sent = JSON.stringify(J);
           rev = (await B.net.api('journal', { method: 'PUT', body: { base: rev, journal: { entries: J } } })).rev;
           if (sent === JSON.stringify(J)) return status('Saved on the server.');
         } catch (e) {
-          if (e.code !== 'conflict') return status('Not saved on the server yet: ' + e.message + ' The notes stay in this browser.', true);
+          if (e.code !== 'conflict') return status('Not saved on the server yet: ' + e.message + (keepLocal() ? ' The notes stay in this browser.' : ' This browser has no room for them either, so keep this page open.'), true);
           synced = false;
         }
       }
+      status('Not saved on the server yet: other devices keep changing the notes. The next edit tries again.', true);
     })().finally(() => { sending = null; });
     return sending;
   }
@@ -72,7 +89,7 @@
     try {
       const r = await B.net.api('journal'), theirs = clean(r.journal && r.journal.entries);
       rev = r.rev; synced = true;
-      J = merge(J, theirs); keepLocal(); render();
+      adopt(merge(J, theirs)); keepLocal(); renderLists();
       if (!same(J, theirs)) push(); // notes written while the server was out of reach
     } catch (e) { /* the notes kept in this browser stay in use */ }
   }
@@ -98,21 +115,18 @@
     listInto($('dashNotes'), 6); listInto($('jList'), 0);
     const n = live().length, c = $('dashNoteCount'); if (c) c.textContent = n ? String(n) : '';
   }
-  function render() {
-    renderLists();
-    if (cur && !$('jEdit').hidden) { const e = J.find(x => x.id === cur && !x.deleted); if (!e) showList(); else if (document.activeElement !== $('jText') && document.activeElement !== $('jTitle')) fill(e); }
-  }
 
   /* ---------- The dialog ---------- */
+  const HINT = 'One note per session, or as many as the campaign needs. They belong to the campaign, apart from any one table.';
   const isOpen = () => !!$('journalBack') && !$('journalBack').hidden;
-  function showList() { cur = null; $('jEdit').hidden = true; $('jListView').hidden = false; $('journalTitle').textContent = 'Session notes'; renderLists(); }
+  function showList() { cur = null; $('jHint').textContent = HINT; $('jHint').classList.remove('err'); $('jEdit').hidden = true; $('jListView').hidden = false; $('journalTitle').textContent = 'Session notes'; renderLists(); }
   function fill(e) { $('jTitle').value = e.title; $('jDate').value = e.date; $('jText').value = e.text; count(); }
   function count() { $('jCount').textContent = $('jText').value.length + ' of ' + MAX_TEXT + ' characters'; }
   function disarm() { armed = 0; $('jDelete').textContent = 'Delete note'; }
   function open() { $('journalBack').hidden = false; showList(); $('jNew').focus(); }
   function edit(id, viaList) {
     const e = J.find(x => x.id === id && !x.deleted); if (!e) return;
-    cur = id; fromList = viaList !== false; disarm();
+    cur = id; fromList = viaList !== false; typed = false; disarm();
     $('journalBack').hidden = false; $('jListView').hidden = true; $('jEdit').hidden = false; $('journalTitle').textContent = 'Session note';
     $('jBack').hidden = false;
     fill(e); status(B.net && B.net.on ? '' : 'Saved in this browser.');
@@ -120,21 +134,22 @@
   }
   function close() { $('journalBack').hidden = true; cur = null; renderLists(); }
   function add() {
-    const e = { id: newId(), title: 'Session ' + (live().length + 1), date: today(), text: '', updated: Date.now() };
+    if (live().length >= MAX_LIVE) { open(); $('jHint').textContent = 'The journal holds ' + MAX_LIVE + ' notes, which is its limit. Delete one to add another.'; $('jHint').classList.add('err'); return null; }
+    const e = { id: newId(), title: 'Session ' + (live().length + 1), date: today(), text: '', updated: stamp() };
     J = clean([e].concat(J)); save(); edit(e.id, !$('jListView').hidden && isOpen());
     $('jTitle').focus(); $('jTitle').select();
     return e.id;
   }
   function change() {
     const e = J.find(x => x.id === cur); if (!e || e.deleted) return;
-    e.title = $('jTitle').value.slice(0, 80); e.text = $('jText').value.slice(0, MAX_TEXT); e.updated = Date.now();
+    e.title = $('jTitle').value.slice(0, 80); e.text = $('jText').value.slice(0, MAX_TEXT); e.updated = stamp(); typed = true;
     if (DATE.test($('jDate').value)) e.date = $('jDate').value;
     count(); save();
   }
   function remove() {
     if (!armed) { armed = 1; $('jDelete').textContent = 'Press again to delete'; setTimeout(disarm, 3500); return; }
     const i = J.findIndex(x => x.id === cur); if (i < 0) return;
-    J[i] = { id: cur, deleted: true, updated: Date.now() }; disarm(); save();
+    J[i] = { id: cur, deleted: true, updated: stamp() }; disarm(); save();
     fromList ? showList() : close();
   }
 
@@ -148,9 +163,9 @@
     if ($('btnNoteNew')) $('btnNoteNew').onclick = add;
     if ($('btnJournal')) $('btnJournal').onclick = open;
     /* Another tab of this browser changed the notes. */
-    window.addEventListener('storage', e => { if (e.key !== KEY || !e.newValue) return; try { J = merge(J, JSON.parse(e.newValue).entries); render(); } catch (err) { /* not a journal */ } });
+    window.addEventListener('storage', e => { if (e.key !== KEY || !e.newValue) return; try { adopt(merge(J, JSON.parse(e.newValue).entries)); renderLists(); } catch (err) { /* not a journal */ } });
   }
 
-  B.journal = { sync, open, close, add, isOpen, entries: () => live().map(e => Object.assign({}, e)), all: () => J.map(e => Object.assign({}, e)), render: renderLists, merge, clean };
+  B.journal = { sync, open, close, add, isOpen, entries: () => live().map(e => Object.assign({}, e)), all: () => J.map(e => Object.assign({}, e)), render: renderLists, merge, clean, stamp };
   wire(); renderLists();
 })();

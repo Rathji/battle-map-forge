@@ -87,6 +87,28 @@ try {
   ok('a note removed after its last edit stays removed', by.c.deleted === true);
   const c = await b.ev(`BMF.journal.clean([{id:'ok',title:5,date:'soon',text:'x'.repeat(20000),updated:'n'},{id:'bad id!'},null,'x',{id:'ok',title:'twin'},{id:'z',title:'<script>',date:'2026-02-02',text:[],updated:3}])`);
   ok('odd stored notes are repaired or dropped', c.length === 2 && c.find(x => x.id === 'ok').title === '' && c.find(x => x.id === 'ok').text.length === 16000 && /^\d{4}-/.test(c.find(x => x.id === 'ok').date) && c.find(x => x.id === 'z').text === '', JSON.stringify(c).slice(0, 200));
+  /* A clock that runs ahead on another device must not let its older copy win later. */
+  await b.ev(`localStorage.setItem('bmf.journal', JSON.stringify({entries:[{id:'ahead',title:'Far clock',date:'2026-03-03',text:'old',updated:Date.now()+86400000}]}))`);
+  const T0 = await b.ev(`JSON.parse(localStorage.getItem('bmf.journal')).entries[0].updated`);
+  await b.goto(URL0); await b.sleep(300);
+  await click('#dashNotes .jrow'); await b.sleep(150); await setVal('jText', 'edited here later'); await b.sleep(100);
+  const far = await b.ev(`(()=>{const e=BMF.journal.all().find(x=>x.id==='ahead');return [e.updated>Date.now()+86000000, BMF.journal.merge([e],[{id:'ahead',title:'Far clock',date:'2026-03-03',text:'old',updated:${T0}}])[0].text]})()`);
+  ok('an edit made after reading a far-ahead copy still counts as newer', far[0] && far[1] === 'edited here later', JSON.stringify(far));
+  /* Another tab changes the note that is open and typed in here. */
+  await b.ev(`(()=>{const all=BMF.journal.all();const e=all.find(x=>x.id==='ahead');const theirs=[{id:'ahead',title:'Far clock',date:'2026-03-03',text:'changed in another tab',updated:e.updated+50}];window.dispatchEvent(new StorageEvent('storage',{key:'bmf.journal',newValue:JSON.stringify({entries:theirs})}))})()`); await b.sleep(150);
+  ok('the editor shows the other tab\'s newer text', (await b.ev(`document.getElementById('jText').value`)) === 'changed in another tab');
+  const kept = await b.ev(`BMF.journal.entries().map(n=>n.title+'='+n.text).sort()`);
+  ok('the version typed here is kept as a separate note', kept.length === 2 && kept.includes('Far clock (this device)=edited here later') && kept.includes('Far clock=changed in another tab'), JSON.stringify(kept));
+  ok('the editor says so', /kept as a separate note/.test(await text('#jSaved')));
+  await setVal('jText', 'typed after the merge'); await b.sleep(100);
+  ok('typing after the merge edits the merged note', (await b.ev(`BMF.journal.entries().find(n=>n.id==='ahead').text`)) === 'typed after the merge' && (await b.ev(`BMF.journal.entries().length`)) === 2);
+  await click('#jDone'); await b.sleep(100);
+  /* The note limit is said out loud, and nothing is dropped. */
+  await b.ev(`localStorage.setItem('bmf.journal', JSON.stringify({entries:Array.from({length:300},(_,i)=>({id:'n'+i,title:'N'+i,date:'2026-01-01',text:'',updated:i+1}))}))`);
+  await b.goto(URL0); await b.sleep(300);
+  await click('#btnNoteNew'); await b.sleep(200);
+  ok('a full journal refuses a new note with a message', (await b.ev(`BMF.journal.entries().length`)) === 300 && /holds 300 notes/.test(await text('#jHint')) && !(await hidden('jListView')));
+  await click('#jClose'); await b.sleep(100);
   await b.ev(`localStorage.setItem('bmf.journal', '{broken')`);
   await b.goto(URL0); await b.sleep(300);
   ok('an unreadable journal starts empty', (await text('#dashNotes .empty')) === 'No session notes yet.');
