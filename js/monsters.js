@@ -11,7 +11,8 @@
   const CELLS = { Tiny: 1, Small: 1, Medium: 1, Large: 2, Huge: 3, Gargantuan: 4 };
   const MONSTER_COLOUR = '#b5483a';
   const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-  const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'x';
+  /* A name as an id: its plain letters for reading, and a digest of the whole name so two names never share one. */
+  const slug = s => { const n = String(s).toLowerCase().replace(/\s+/g, ' ').trim(); let h = 2166136261; for (let i = 0; i < n.length; i++) h = Math.imul(h ^ n.charCodeAt(i), 16777619); return (n.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'x') + '-' + (h >>> 0).toString(36); };
   const validImg = v => typeof v === 'string' && v.length <= MAX_IMG && IMG.test(v);
 
   /* ---------- The user's own entries: stat blocks and pictures ---------- */
@@ -53,7 +54,12 @@
   const ready = (async () => {
     try { const d = await B.dbLocal.getDoc('monsters'); E = merge(E, d && d.entries); } catch (e) { /* nothing stored, or storage is unavailable */ }
   })();
-  const keepLocal = () => ready.then(() => B.dbLocal.putDoc('monsters', { entries: E })).then(() => true, () => false);
+  /* Another tab may have stored entries since this one read them, so the stored copy is merged in before it is replaced. */
+  const keepLocal = () => ready.then(async () => {
+    const d = await B.dbLocal.getDoc('monsters').catch(() => null), merged = merge(E, d && d.entries);
+    if (!same(merged, E)) { E = merged; renderList(); }
+    await B.dbLocal.putDoc('monsters', { entries: E });
+  }).then(() => true, () => false);
 
   function push() {
     if (!B.net || !B.net.on) return Promise.resolve();
@@ -92,7 +98,13 @@
       if (!same(E, theirs)) push(); // entries made while the server was out of reach
     } catch (e) { /* the entries kept in this browser stay in use */ }
   }
-  function put(entry) { E = clean([Object.assign({}, entry, { updated: stamp() })].concat(E.filter(x => x.id !== entry.id))); return save(); }
+  /* Adds or replaces one entry. A full library refuses a new one, since making room would drop another without a trace. */
+  function put(entry) {
+    if (!E.some(x => x.id === entry.id && !x.deleted) && E.filter(x => !x.deleted).length >= MAX) { note('The library holds ' + MAX + ' entries, which is its limit. Delete one first.', true); return false; }
+    E = clean([Object.assign({}, entry, { updated: stamp() })].concat(E.filter(x => x.id !== entry.id)));
+    save();
+    return true;
+  }
   function drop(id) { if (E.some(x => x.id === id)) { E = clean([{ id, deleted: true, updated: stamp() }].concat(E.filter(x => x.id !== id))); return save(); } }
 
   /* ---------- The built-in lists ---------- */
@@ -203,15 +215,13 @@
     const heads = [];
     lines.forEach((l, i) => { if (/^#{1,6}\s+\S/.test(l)) heads.push(i); });
     if (heads.length > 1) {
-      /* A heading starts a stat block when the text under it, down to the next heading of the same or a higher level, reads like one. */
+      /* A heading starts a stat block when the lines right under it hold the numbers. The block runs to the next such heading, or to a heading of a higher level.
+         Headings inside it, such as Actions, stay part of it. */
       const level = i => /^#+/.exec(lines[i])[0].length;
-      for (let k = 0; k < heads.length; k++) {
-        let end = lines.length;
-        for (let j = k + 1; j < heads.length; j++) if (level(heads[j]) <= level(heads[k])) { end = heads[j]; break; }
-        const own = lines.slice(heads[k] + 1, k + 1 < heads.length ? Math.min(end, heads[k + 1]) : end).join('\n');
-        const whole = lines.slice(heads[k] + 1, end).join('\n');
-        /* The numbers sit right under the heading. A chapter heading above several stat blocks has none of its own. */
-        if (statLike(own) || (statLike(whole) && !heads.slice(k + 1).some(h => h < end && statLike(lines.slice(h + 1, end).join('\n').split(/\n#{1,6}\s/)[0])))) out.push(fromText(whole, plainName(lines[heads[k]])));
+      const starts = heads.filter((h, k) => statLike(lines.slice(h + 1, k + 1 < heads.length ? heads[k + 1] : lines.length).join('\n')));
+      for (const h of starts) {
+        const stop = heads.find(x => x > h && (starts.indexOf(x) >= 0 || level(x) < level(h)));
+        out.push(fromText(lines.slice(h + 1, stop === undefined ? lines.length : stop).join('\n'), plainName(lines[h])));
       }
       if (out.length) return out;
     }
@@ -363,14 +373,13 @@
   function setPicture() {
     if (!cur) return;
     const name = cur.n, key = cur.key;
-    pickPicture(img => { put({ id: 'art-' + slug(name), kind: 'art', n: name, img }); if (cur && cur.key === key) openBlock(key); });
+    pickPicture(img => { if (put({ id: 'art-' + slug(name), kind: 'art', n: name, img }) && cur && cur.key === key) openBlock(key); });
   }
   function dropPicture() { if (cur) { drop('art-' + slug(cur.n)); openBlock(cur.key); } }
   function copyToMine() {
     if (!cur) return;
     const id = newId();
-    put({ id, kind: 'block', n: cur.n.slice(0, 53) + ' (copy)', ac: cur.ac, hp: cur.hp, cr: cur.cr, size: cur.size, text: cur.text });
-    openEdit('own:' + id);
+    if (put({ id, kind: 'block', n: cur.n.slice(0, 53) + ' (copy)', ac: cur.ac, hp: cur.hp, cr: cur.cr, size: cur.size, text: cur.text })) openEdit('own:' + id);
   }
   function openEdit(key) {
     const e = key ? E.find(x => x.kind === 'block' && 'own:' + x.id === key) : null;
@@ -387,7 +396,7 @@
     if (!n) return fail('Give the stat block a name.');
     if (!CR.test(cr)) return fail('Challenge is a number such as 3 or 1/2, or empty.');
     const id = editing || newId();
-    put({ id, kind: 'block', n, ac: $('meAc').value, hp: $('meHp').value, cr, size: $('meSize').value, text: $('meText').value });
+    if (!put({ id, kind: 'block', n, ac: $('meAc').value, hp: $('meHp').value, cr, size: $('meSize').value, text: $('meText').value })) return fail('The library is full. Delete a stat block or a picture first.');
     openBlock('own:' + id);
   }
   function removeBlock() {
@@ -451,7 +460,8 @@
     if (!t || !sheet) return close();
     const name = $('shName').value.trim();
     if (!name) { $('shErr').textContent = 'Give the token a name.'; $('shErr').hidden = false; return; }
-    const patch = { name, hp: $('shHp').value, vision: $('shVision').value, color: $('shColour').value, img: sheet.img, sb: sheet.sb };
+    /* An emptied number box means 0. Left to the token's own default, an emptied vision would give a monster sight. */
+    const patch = { name, hp: $('shHp').value || 0, vision: $('shVision').value || 0, color: $('shColour').value, img: sheet.img, sb: sheet.sb };
     if ($('shSize').value !== sheet.size0) patch.w = patch.h = U.int($('shSize').value, 1, 8, 1); // an untouched size keeps a token that is wider than tall
     if (t.canEdit()) t.update(sheet.id, patch);
     sheet = null; pick = null; $('monBack').hidden = true;

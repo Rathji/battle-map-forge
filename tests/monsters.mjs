@@ -49,6 +49,17 @@ ok('5.1 Mage: a thrown dagger keeps its reach of 5 ft', /^Melee or Ranged Weapon
 ok('5.1 Swarm of Rats is a swarm with no armor note', find('5.1', 'Swarm of Rats').type === 'swarm of Tiny beasts' && !find('5.1', 'Swarm of Rats').acNote && find('5.1', 'Swarm of Rats').hd === '7d8 − 7', find('5.1', 'Swarm of Rats'));
 ok('5.2 Aboleth: hit points, tentacle and named attacks', find('5.2', 'Aboleth').hp === 150 && /^Melee Attack Roll: \+9, reach 10 ft\. Hit: 12 \(2d6 \+ 5\) Bludgeoning damage\./.test(act('5.2', 'Aboleth', 'Tentacle')) && act('5.2', 'Aboleth', 'Multiattack') === 'The aboleth makes two Tentacle attacks and uses either Consume Memories or Dominate Mind if available.' && /darkvision 120 ft\./.test(find('5.2', 'Aboleth').senses), [act('5.2', 'Aboleth', 'Multiattack'), find('5.2', 'Aboleth').senses]);
 ok('5.2 Lich: armor class 20, 315 hit points, save text', find('5.2', 'Lich').ac === 20 && find('5.2', 'Lich').hp === 315 && /^Constitution Saving Throw: DC 20,/.test(act('5.2', 'Lich', 'Disrupt Life', 'legendary')) && /teleports up to 60 ft\. to an unoccupied space/.test(act('5.2', 'Lich', 'Deathly Teleport', 'legendary')) && find('5.2', 'Lich').langs === 'All', [act('5.2', 'Lich', 'Disrupt Life', 'legendary'), find('5.2', 'Lich').langs]);
+/* The source names no ability for these attacks. The published bonus decides between Strength and Dexterity. */
+const hit = (ver, n, a) => (/([+−]\d+)(?: to hit|,)/.exec(act(ver, n, a)) || [])[1];
+const natural = { 'Giant Rat/Bite': '+4', 'Eagle/Talons': '+4', 'Blood Hawk/Beak': '+4', 'Ghoul/Claws': '+4', 'Ghoul/Bite': '+2', 'Air Elemental/Slam': '+8', 'Couatl/Bite': '+8', 'Couatl/Constrict': '+6', 'Jackal/Bite': '+1', 'Mastiff/Bite': '+3', 'Deer/Bite': '+2', 'Giant Bat/Bite': '+4', 'Hyena/Bite': '+2', 'Giant Crab/Claw': '+3', 'Giant Owl/Talons': '+3', 'Giant Sea Horse/Ram': '+3', 'Wraith/Life Drain': '+6', 'Marilith/Longsword': '+9', 'Druid/Quarterstaff': '+2', 'Cat/Claws': '+0', 'Rat/Bite': '+0', 'Bat/Bite': '+0', 'Barbed Devil/Hurl Flame': '+5' };
+const wrong = Object.keys(natural).filter(k => hit('5.1', ...k.split('/')) !== natural[k]).map(k => k + ' ' + hit('5.1', ...k.split('/')));
+ok('5.1 attack bonuses match the published document where the source names no ability', wrong.length === 0, wrong);
+ok('5.1 Giant Rat and Rat: damage follows the same ability, and a fixed damage stays fixed', /Hit: 4 \(1d4 \+ 2\) piercing damage\./.test(act('5.1', 'Giant Rat', 'Bite')) && /Hit: 1 piercing damage\./.test(act('5.1', 'Rat', 'Bite')) && /Hit: 1 slashing damage\./.test(act('5.1', 'Cat', 'Claws')), [act('5.1', 'Giant Rat', 'Bite'), act('5.1', 'Rat', 'Bite'), act('5.1', 'Cat', 'Claws')]);
+ok('5.2 attack bonuses keep the ability the source names', hit('5.2', 'Jackal', 'Bite') === '+1' && hit('5.2', 'Mastiff', 'Bite') === '+3' && hit('5.2', 'Giant Rat', 'Bite') === '+5' && /Hit: 1 Piercing damage plus 3 \(1d6\) Poison damage\./.test(act('5.2', 'Scorpion', 'Sting')), [hit('5.2', 'Jackal', 'Bite'), act('5.2', 'Scorpion', 'Sting')]);
+for (const ver of ['5.1', '5.2']) {
+  const odd = srd[ver].flatMap(mo => ['traits', 'actions', 'bonus', 'reactions', 'legendary', 'lair'].flatMap(k => (mo[k] || []).filter(e => /\dd0\b|Hit: [-−]|Hit: 0 |\(0\)/.test(e.t)).map(e => mo.n + '/' + e.n)));
+  ok('SRD ' + ver + ' holds no zero-sided die, no zero hit and no bare minus sign', odd.length === 0, odd.slice(0, 8));
+}
 ok('5.2 Goblin Warrior: +4, 5 (1d6 + 2) Slashing', find('5.2', 'Goblin Warrior').ac === 15 && find('5.2', 'Goblin Warrior').hp === 10 && /^Melee Attack Roll: \+4, reach 5 ft\. Hit: 5 \(1d6 \+ 2\) Slashing damage/.test(act('5.2', 'Goblin Warrior', 'Scimitar')), act('5.2', 'Goblin Warrior', 'Scimitar'));
 
 try {
@@ -86,6 +97,8 @@ try {
   ok('plain text: the first line names the stat block and the numbers are read', p.length === 1 && p[0].n === 'Ash Hound' && p[0].ac === '14' && p[0].hp === '33' && p[0].cr === '2' && p[0].size === 1 && /^Medium fiend/.test(p[0].text), p);
   p = await b.ev(`BMF.mon.parse('# Creatures of the Marsh\\nSome words about the marsh.\\n\\n## Bog Lurker\\n*Large plant, unaligned*\\n**Armor Class** 13\\n**Hit Points** 68 (8d10 + 24)\\n**Challenge** 1/2\\n\\n### Actions\\n***Slam.*** Hit: 9.\\n\\n## Reed Wisp\\nTiny fey\\nAC 15, HP 7, CR 1/4\\n\\n## Marsh weather\\nRain most days.')`);
   ok('headed text: each heading with numbers under it is one stat block', p.length === 2 && p[0].n === 'Bog Lurker' && p[0].ac === '13' && p[0].hp === '68' && p[0].cr === '1/2' && p[0].size === 2 && /### Actions/.test(p[0].text) && !/Reed Wisp/.test(p[0].text) && p[1].n === 'Reed Wisp' && p[1].ac === '15' && p[1].hp === '7' && p[1].cr === '1/4', p.map(x => [x.n, x.ac, x.hp, x.cr, x.size]));
+  p = await b.ev(`BMF.mon.parse('## Fen Goblin\\nSmall humanoid\\nArmor Class 13\\nHit Points 7\\n\\n## Actions\\n***Stab.*** Hit: 4.\\n\\n## Fen Orc\\nMedium humanoid\\nArmor Class 12\\nHit Points 15\\n\\n## Actions\\n***Chop.*** Hit: 9.\\n\\n# Appendix\\nNot a creature.')`);
+  ok('headed text: a heading of the same level inside a stat block stays part of it', p.length === 2 && p[0].n === 'Fen Goblin' && /## Actions\n\*\*\*Stab/.test(p[0].text) && !/Fen Orc|Chop/.test(p[0].text) && p[1].n === 'Fen Orc' && /Chop/.test(p[1].text) && !/Appendix|Not a creature/.test(p[1].text), p.map(x => [x.n, x.text]));
   p = await b.ev(`BMF.mon.parse('Words before.\\n\\n> **[Stat Block]**\\n>\\n> Glass Crab\\n>\\n> Small construct, unaligned\\n>\\n> Armor Class 16 (natural armor)\\n>\\n> Hit Points 22 (4d6 + 8)\\n>\\n> > **[Stat Block]**\\n> >\\n> > STR\\n> >\\n> > 14 (+2)\\n>\\n> Challenge 1 (200 XP)\\n\\nWords between.\\n\\n> **[Stat Block]**\\n>\\n> Glass Hawk\\n>\\n> Armor Class 13\\n>\\n> Hit Points 9 (2d8)\\n')`);
   ok('quoted stat blocks: each marked block is read, without quote marks or inner markers', p.length === 2 && p[0].n === 'Glass Crab' && p[0].ac === '16' && p[0].hp === '22' && p[0].cr === '1' && /STR\n\n14 \(\+2\)/.test(p[0].text) && !/>|Stat Block|Words/.test(p[0].text) && p[1].n === 'Glass Hawk' && p[1].hp === '9', p);
   p = await b.ev(`BMF.mon.parse(JSON.stringify([{name:'Tin Soldier',ac:15,hp:19,cr:'1',size:'Small',text:'Marches.'},{text:'no name'},{name:'Clay Ox',abil:[18,8,16,2,10,4],size:'Large',type:'construct',align:'unaligned',ac:12,hp:45,speed:'40 ft.',cr:'2',xp:450,pb:2,actions:[{n:'Gore',t:'Hit: 9.'}]}]))`);
@@ -153,7 +166,7 @@ try {
   /* A picture for the monster, used by every token placed from it afterwards. */
   await click('#monPicSet'); await choose(600, 300); await b.sleep(600);
   let art = await b.ev(`BMF.mon.entries().find(e=>e.kind==='art')`);
-  ok('Set picture stores a square picture of at most 256 pixels under the monster\'s name', art && art.id === 'art-mire-toad' && art.n === 'Mire Toad' && /^data:image\/(webp|png);base64,/.test(art.img) && !(await hidden('monPic')) && !(await hidden('monPicDrop')), art && art.id);
+  ok('Set picture stores a square picture of at most 256 pixels under the monster\'s name', art && /^art-mire-toad-[a-z0-9]+$/.test(art.id) && art.n === 'Mire Toad' && /^data:image\/(webp|png);base64,/.test(art.img) && !(await hidden('monPic')) && !(await hidden('monPicDrop')), art && art.id);
   const dims = await b.ev(`new Promise(r=>{const i=new Image();i.onload=()=>r([i.naturalWidth,i.naturalHeight]);i.src=BMF.mon.entries().find(e=>e.kind==='art').img})`);
   ok('the picture is cut to 256 by 256', dims[0] === 256 && dims[1] === 256, dims);
   await click('#monAdd'); await b.sleep(300);
@@ -182,6 +195,12 @@ try {
   await click('#shDone'); await b.sleep(300);
   let snik = (await tokens()).find(x => x.id === gob[1].id);
   ok('Done changes the token in one step', snik.name === 'Snik the Bold' && snik.hp === 14 && snik.vision === 6 && snik.color === '#3366cc' && snik.w === 2 && snik.h === 2 && /^data:image\//.test(snik.img) && snik.sb === 'srd:5.2:Goblin Warrior' && (await hidden('monBack')) && (await b.ev(`BMF.debug.history()[0]`)) === hist + 1, snik);
+  /* An emptied number box saves 0. A monster must not gain sight from an emptied vision box. */
+  await b.ev(`BMF.mon.sheet(${JSON.stringify(gob[1].id)})`); await b.sleep(300);
+  await setVal('shVision', ''); await setVal('shHp', ''); await click('#shDone'); await b.sleep(250);
+  snik = (await tokens()).find(x => x.id === gob[1].id);
+  ok('an emptied vision or hit point box saves 0', snik.vision === 0 && snik.hp === 0, [snik.vision, snik.hp]);
+  await click('#btnUndoTop'); await b.sleep(200);
   await click('#btnUndoTop'); await b.sleep(200);
   snik = (await tokens()).find(x => x.id === gob[1].id);
   ok('Undo restores the token', snik.name === 'Goblin Warrior 2' && snik.hp === 10 && snik.w === 1 && snik.img === '');
@@ -221,40 +240,47 @@ try {
   ok('the sheet button with no token selected says so', (await hidden('monBack')) && /Select a token first/.test(await text('#toasts')));
 
   /* ---------- Scene files and stored tables ---------- */
+  /* Another tab stores an entry of its own. A save from this tab must keep it. */
+  await b.ev(`BMF.dbLocal.getDoc('monsters').then(d=>BMF.dbLocal.putDoc('monsters',{entries:d.entries.concat([{id:'othertab1',kind:'block',n:'From another tab',ac:12,hp:8,size:1,cr:'',text:'',updated:Date.now()}])}))`);
+  await b.ev(`(()=>{BMF.mon.open();document.getElementById('monNew').click();document.getElementById('meName').value='Written here';document.getElementById('meSave').click()})()`); await b.sleep(500);
+  const both = (await b.ev(`BMF.dbLocal.getDoc('monsters')`)).entries.map(e => e.n);
+  ok('a save keeps what another tab stored meanwhile', both.includes('From another tab') && both.includes('Written here') && (await b.ev(`BMF.mon.entries().some(e=>e.n==='From another tab')`)), both);
+  await b.ev(`BMF.mon.close()`);
   const nat = await b.ev(`BMF.debug.native()`);
   const natObj = typeof nat === 'string' ? JSON.parse(nat) : nat;
   ok('a scene file names each token\'s stat block', natObj.tokens.some(x => x.sb === 'srd:5.2:Goblin Warrior') && natObj.tokens.every(x => typeof x.sb === 'string'), natObj.tokens.map(x => x.sb));
-  natObj.tokens[0].sb = 'javascript:alert(1)';
+  ok('a scene file names the table\'s rules', natObj.rules === '5.2', natObj.rules);
+  natObj.tokens[0].sb = 'javascript:alert(1)'; natObj.rules = '5.1';
   b.ev(`BMF.debug.importText(${JSON.stringify(JSON.stringify(natObj))})`); await b.sleep(700); // the import waits on its confirm dialog, so it is not awaited
   if (!(await hidden('confirmDlg'))) { await click('#btnConfirmYes'); await b.sleep(500); }
   t = await tokens();
   ok('an imported scene keeps valid stat block links and drops others', t.some(x => x.sb === 'srd:5.2:Goblin Warrior') && t.every(x => x.sb === '' || /^(srd:5\.[12]:|own:)/.test(x.sb)) && t[0].sb === '', t.map(x => x.sb));
   await b.sleep(500); await b.goto(URL0); await b.sleep(500);
   await click('#btnContinue'); await b.sleep(900); await closeHelp();
-  ok('a reopened table keeps its rules and its links', (await b.ev(`BMF.debug.state().rules`)) === '5.2' && (await tokens()).some(x => x.sb === 'srd:5.2:Goblin Warrior'));
+  ok('a reopened table keeps the rules its scene file named, and its links', (await b.ev(`BMF.debug.state().rules`)) === '5.1' && (await tokens()).some(x => x.sb === 'srd:5.2:Goblin Warrior'));
 
   /* ---------- Deleting, and removing a picture ---------- */
   await b.ev(`BMF.mon.open()`); await b.sleep(400); await setVal('monSource', 'own', 'change'); await setVal('monSearch', 'mire toad'); await b.sleep(200); await openRow((await rows())[0]);
   await click('#monPicDrop'); await b.sleep(400);
   ok('Remove picture drops it for later tokens', !(await b.ev(`BMF.mon.entries().some(e=>e.kind==='art')`)) && (await hidden('monPic')) && (await text('#monPicSet')) === 'Set picture');
   await click('#monDelete'); await b.sleep(100);
-  ok('Delete asks for a second press', (await text('#monDelete')) === 'Press again to delete' && (await b.ev(`BMF.mon.entries().length`)) === 3);
+  ok('Delete asks for a second press', (await text('#monDelete')) === 'Press again to delete' && (await b.ev(`BMF.mon.entries().length`)) === 5);
   await click('#monDelete'); await b.sleep(400);
-  ok('the second press deletes it and leaves a marker for other devices', (await b.ev(`BMF.mon.entries().length`)) === 2 && (await b.ev(`BMF.mon.all().filter(e=>e.deleted).length`)) === 2 && !(await hidden('monV_list')));
+  ok('the second press deletes it and leaves a marker for other devices', (await b.ev(`BMF.mon.entries().length`)) === 4 && (await b.ev(`BMF.mon.all().filter(e=>e.deleted).length`)) === 2 && !(await hidden('monV_list')));
   const orphan = (await tokens()).find(x => x.name === 'Mire Toad');
   if (orphan) {
     await b.ev(`BMF.mon.close();BMF.mon.sheet(${JSON.stringify(orphan.id)})`); await b.sleep(300);
     ok('a token whose stat block was deleted says so', (await text('#shBlockName')) === 'The linked stat block is not in this library.' && (await hidden('shBody')));
     await click('#shCancel');
   } else ok('a token whose stat block was deleted says so', false, 'no Mire Toad token after the import');
-  await b.ev(`BMF.mon.open()`); await b.sleep(300); await setVal('monSource', 'all', 'change'); await setVal('monSearch', 'lich'); await b.sleep(300); await openRow('srd:5.2:Lich');
+  await b.ev(`BMF.mon.open()`); await b.sleep(300); await setVal('monSource', 'all', 'change'); await setVal('monSearch', 'lich'); await b.sleep(300); await openRow('srd:5.1:Lich');
   await click('#monCopy'); await b.sleep(300);
-  ok('Copy to edit makes an editable copy of a built-in stat block', !(await hidden('monV_edit')) && (await b.ev(`document.getElementById('meName').value`)) === 'Lich (copy)' && (await b.ev(`document.getElementById('meHp').value`)) === '315' && /\*\*Armor Class\*\* 20/.test(await b.ev(`document.getElementById('meText').value`)));
+  ok('Copy to edit makes an editable copy of a built-in stat block', !(await hidden('monV_edit')) && (await b.ev(`document.getElementById('meName').value`)) === 'Lich (copy)' && (await b.ev(`document.getElementById('meHp').value`)) === '135' && /\*\*Armor Class\*\* 17/.test(await b.ev(`document.getElementById('meText').value`)));
   await click('#meCancel'); await b.sleep(200); await b.ev(`BMF.mon.close()`);
 
   /* ---------- A phone ---------- */
   await b.size(390, 780, true); await b.sleep(300);
-  await b.ev(`BMF.mon.open()`); await b.sleep(400); await setVal('monSearch', 'aboleth'); await b.sleep(200); await openRow('srd:5.2:Aboleth');
+  await b.ev(`BMF.mon.open()`); await b.sleep(400); await setVal('monSearch', 'aboleth'); await b.sleep(200); await openRow('srd:5.1:Aboleth');
   const fit = await b.ev(`(()=>{const d=document.getElementById('monDlg').getBoundingClientRect(),s=document.getElementById('monBody');return [d.left>=0,d.right<=innerWidth+1,d.bottom<=innerHeight+1,s.scrollHeight>s.clientHeight,s.clientHeight>120]})()`);
   ok('on a phone the stat block fits the screen and scrolls', fit.every(Boolean), fit);
   await b.shot(OUT + '/monster-phone.png');

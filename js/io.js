@@ -23,7 +23,8 @@
       ended: !!S.ended,
       tiles: Object.assign({}, S.tiles),
       props: S.props.map(p => Object.assign({}, p)),
-      assets: S.assets.map(a => Object.assign({}, a))
+      assets: S.assets.map(a => Object.assign({}, a)),
+      rules: S.rules
     };
   }
 
@@ -127,7 +128,7 @@
       id: typeof n.id === 'string' ? n.id : U.uid(), name: String(n.name || 'Dungeon Master').slice(0, 30), text: n.text.slice(0, 400), t: U.num(n.t, Date.now())
     }));
     const design = B.kit.clean(raw.design, cols, rows);
-    return {
+    const res = {
       kind, label, notes,
       scene: {
         name: typeof raw.name === 'string' ? raw.name.trim().slice(0, 40) : '',
@@ -135,6 +136,9 @@
         map: raw.map, fog: !!raw.fog, initCurrent: cur, initAsc: !!raw.initAsc, notes: notesList, ended: !!raw.ended
       }
     };
+    /* Only a Battle-Map-Forge file says which rules its table used. Any other file leaves the table's rules as they are. */
+    if (raw.rules === '5.1' || raw.rules === '5.2') res.scene.rules = raw.rules;
+    return res;
   }
 
   function parseNative(o) {
@@ -148,7 +152,7 @@
     return finish('native', 'Battle-Map-Forge', {
       cols: side(o.board.cols, 'column count'), rows: side(o.board.rows, 'row count'),
       tokens: o.tokens, walls: o.walls, map, fog: o.fog, initCurrent: init.current, initAsc: init.lowFirst, notes: o.notes, ended: o.ended,
-      design: { tiles: o.tiles, props: o.props, assets: o.assets }, name: o.name
+      design: { tiles: o.tiles, props: o.props, assets: o.assets }, name: o.name, rules: o.rules
     }, []);
   }
 

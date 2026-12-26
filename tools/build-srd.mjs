@@ -26,6 +26,10 @@ const list = a => (a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and
 
 /* The source leaves the damage type off some weapons. These names have one type throughout both documents. */
 const GUESS = [[/sickle|sword|scimitar|axe|claw|glaive|halberd|whip|rend|talon/i, 'slashing'], [/dagger|bow|spear|javelin|pike|bite|sting|rapier|trident|gore|horn|beak|pick|morningstar|lance|dart|arrow|bolt|fang/i, 'piercing'], [/mace|club|staff|hammer|slam|fist|tail|rock|hoo(f|ves)|flail|maul|unarmed|ram|constrict|crush|pseudopod|tentacle|sling|stomp|wing/i, 'bludgeoning']];
+/* Natural weapons of SRD 5.1 whose published attack bonus uses Strength although Dexterity is higher. */
+const STR_NATURAL = ['Deer/Bite', 'Giant Bat/Bite', 'Giant Crab/Claw', 'Giant Owl/Talons', 'Giant Sea Horse/Ram', 'Hyena/Bite', 'Jackal/Bite', 'Mastiff/Bite', 'Couatl/Constrict'];
+/* SRD 5.1 attack bonuses that do not follow from the monster's abilities and challenge. The published number is used. */
+const PUBLISHED_HIT = { 'Couatl/Bite': 8, 'Couatl/Constrict': 6 };
 const unresolved = new Map();
 const miss = what => unresolved.set(what, (unresolved.get(what) || 0) + 1);
 
@@ -52,6 +56,7 @@ function convert(a, rules) {
     let k = 0, avg = 0; const dice = [];
     for (const term of terms) {
       const d = /^(-?)(\d*)d(\d+)/.exec(term);
+      if (d && !num(d[3])) continue; // a die with no sides adds nothing
       if (d) { const n = num(d[2] || 1); dice.push((d[1] ? '− ' : '') + n + 'd' + d[3]); avg += (d[1] ? -1 : 1) * n * (num(d[3]) + 1) / 2; }
       else if (/^-?\d+(\.\d+)?$/.test(term)) k += Number(term);
       else if (term) miss('formula term ' + term.replace(/\d+/g, 'N'));
@@ -76,9 +81,13 @@ function convert(a, rules) {
       const thrown = props.includes('thr') && kind === 'melee';
       let ab = at.ability;
       if (ab === 'spellcasting') ab = spellAbil;
-      if (!ab || ab === 'none') ab = at.ability === 'none' ? null : cls === 'spell' ? spellAbil : kind === 'ranged' ? 'dex' : (props.includes('fin') && M.dex > M.str ? 'dex' : 'str');
+      /* SRD 5.1 source data names no ability for most natural weapons. The published document uses the better of Strength and Dexterity for them, apart from the few in STR_NATURAL. */
+      const agile = props.includes('fin') || (old && weaponType === 'natural' && STR_NATURAL.indexOf(a.name + '/' + it.name) < 0);
+      if (!ab || ab === 'none') ab = at.ability === 'none' ? null : cls === 'spell' ? spellAbil : kind === 'ranged' ? 'dex' : (agile && M.dex > M.str ? 'dex' : 'str');
       const m = ab ? M[ab] : 0;
-      const bonus = at.flat ? num(at.bonus) : m + (sys.proficient === 0 ? 0 : pb) + num(at.bonus) + num(sys.magicalBonus);
+      const extra = at.bonus ? formula(at.bonus, { mod: m }).avg : 0; // the bonus may be a formula, such as an ability modifier
+      const fixed = old ? PUBLISHED_HIT[a.name + '/' + it.name] : undefined;
+      const bonus = fixed !== undefined ? fixed : at.flat ? extra : m + (sys.proficient === 0 ? 0 : pb) + extra + num(sys.magicalBonus);
       return { cls, kind, thrown, m, bonus };
     }
     function reachOf(act) {
@@ -111,7 +120,7 @@ function convert(a, rules) {
         const custom = p.custom && p.custom.enabled && p.custom.formula;
         if (!custom && !num(p.number) && !p.bonus) return;
         let f = custom || ((num(p.number) ? num(p.number) + 'd' + num(p.denomination) : '') + (p.bonus ? (num(p.number) ? ' + ' : '') + p.bonus : ''));
-        if (addMod && d.cls === 'weapon' && !/@mod/.test(f) && d.m) f += ' + ' + d.m; // a spell attack adds no ability modifier to its damage
+        if (addMod && !custom && num(p.number) && d.cls === 'weapon' && !/@mod/.test(f) && d.m) f += ' + ' + d.m; // a spell attack and a fixed damage with no dice add no ability modifier
         const r = formula(f, { mod: d.m });
         let types = (p.types || []).filter(Boolean);
         if (!types.length && addMod) { const g = GUESS.find(x => x[0].test(it.name)); if (g) types = [g[1]]; else miss('no damage type: ' + it.name); }

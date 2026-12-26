@@ -1945,7 +1945,7 @@
       }
     }
     if (!S) return;
-    S = Object.assign(blank(), sc, { log: S.log, id: S.id, name: sc.name || S.name });
+    S = Object.assign(blank(), { rules: S.rules }, sc, { log: S.log, id: S.id, name: sc.name || S.name });
     rpos.clear(); ui.sel = null; ui.hover = null; ui.hoverWall = null; gesture = null; fogKey = '';
     resetDesign();
     ver++; refreshBg(); fit(); renderAll();
