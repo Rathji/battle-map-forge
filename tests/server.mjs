@@ -193,6 +193,23 @@ try {
   ok('appearance reaches the server', (await call(site.url, 'api/settings', { token })).body.settings.title === 'Frost Camp');
   ok('appearance needs the password', (await call(site.url, 'api/settings')).status === 401);
 
+  /* A change that never reached the server is sent at the next start, and leaves the other settings alone. */
+  await a.ev(`(()=>{const p=JSON.parse(localStorage.getItem('bmf.prefs'));p.accent='#123456';localStorage.setItem('bmf.prefs',JSON.stringify(p));localStorage.setItem('bmf.prefs.unsent','["accent"]');})()`);
+  let st = (await call(site.url, 'api/settings', { token })).body;
+  await call(site.url, 'api/settings', { method: 'PUT', token, body: { base: st.rev, settings: Object.assign({}, st.settings, { title: 'Set elsewhere' }) } });
+  await a.goto(site.url); await a.sleep(1500);
+  st = (await call(site.url, 'api/settings', { token })).body.settings;
+  ok('an unsent change is sent at the next start', st.accent === '#123456', st.accent);
+  ok('a setting changed on another device survives it', st.title === 'Set elsewhere' && (await a.ev(`document.getElementById('lobbyTitle').textContent`)) === 'Set elsewhere', st.title);
+  ok('nothing is left unsent', (await a.ev(`localStorage.getItem('bmf.prefs.unsent')`)) === null);
+  /* Two devices change different settings from the same revision. */
+  st = (await call(site.url, 'api/settings', { token })).body;
+  await call(site.url, 'api/settings', { method: 'PUT', token, body: { base: st.rev, settings: Object.assign({}, st.settings, { title: 'Frost Camp' }) } });
+  await a.ev(`BMF.theme.set({ accent: '#6fc3df' })`); await a.sleep(1500);
+  st = (await call(site.url, 'api/settings', { token })).body.settings;
+  ok('a save from an older revision keeps both changes', st.accent === '#6fc3df' && st.title === 'Frost Camp', JSON.stringify([st.accent, st.title]));
+  await a.ev(`document.getElementById('btnContinue').click()`); await a.sleep(900);
+
   /* A second device opens the same table. */
   const b = await launch(9341); browsers.push(b);
   await b.goto(site.url); await b.sleep(600);

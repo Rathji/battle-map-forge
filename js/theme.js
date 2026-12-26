@@ -4,7 +4,7 @@
   'use strict';
   const B = window.BMF = window.BMF || {};
   const $ = id => document.getElementById(id);
-  const KEY = 'bmf.prefs', APP = 'Battle-Map-Forge';
+  const KEY = 'bmf.prefs', DIRTY = 'bmf.prefs.unsent', APP = 'Battle-Map-Forge';
   const HEX = /^#[0-9a-f]{6}$/i, IMG = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
   const MAX_BANNER = 1400000; // characters of the stored image, about 1 MB
 
@@ -29,17 +29,25 @@
   /* Anything read from storage or the server passes through here, so a bad value can never reach the page's styles. */
   function clean(p) {
     p = p && typeof p === 'object' ? p : {};
-    const col = (v, d) => HEX.test(v) ? v.toLowerCase() : d;
+    const col = (v, d) => typeof v === 'string' && HEX.test(v) ? v.toLowerCase() : d;
     return {
       preset: PRESETS.some(x => x.id === p.preset) ? p.preset : (p.preset === 'custom' ? 'custom' : BASE.id),
       accent: col(p.accent, BASE.accent), bg: col(p.bg, BASE.bg), panel: col(p.panel, BASE.panel), text: col(p.text, BASE.text),
-      font: FONTS[p.font] ? p.font : BASE.font,
+      font: typeof p.font === 'string' && Object.prototype.hasOwnProperty.call(FONTS, p.font) ? p.font : BASE.font,
       title: typeof p.title === 'string' ? p.title.trim().slice(0, 40) : '',
       banner: typeof p.banner === 'string' && p.banner.length <= MAX_BANNER && IMG.test(p.banner) ? p.banner : ''
     };
   }
   const readLocal = () => { try { return clean(JSON.parse(localStorage.getItem(KEY) || 'null')); } catch (e) { return clean(null); } };
   let P = readLocal(), rev, timer = 0, synced = false;
+  /* The settings changed on this device and not yet stored by the server. Kept in the browser, so a closed page or a lost connection does not drop them. */
+  const FIELDS = ['preset', 'accent', 'bg', 'panel', 'text', 'font', 'title', 'banner'];
+  const unsent = new Set((() => { try { const a = JSON.parse(localStorage.getItem(DIRTY) || '[]'); return Array.isArray(a) ? a.filter(k => FIELDS.indexOf(k) >= 0) : []; } catch (e) { return []; } })());
+  const keepUnsent = () => { try { unsent.size ? localStorage.setItem(DIRTY, JSON.stringify([...unsent])) : localStorage.removeItem(DIRTY); } catch (e) { /* storage unavailable */ } };
+  const mark = keys => { keys.forEach(k => unsent.add(k)); keepUnsent(); };
+  /* The server's copy, with this device's unsent changes laid over it. A change made elsewhere to another setting survives. */
+  const merged = theirs => { const m = Object.assign({}, clean(theirs)); unsent.forEach(k => { m[k] = P[k]; }); return clean(m); };
+  const keepLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(P)); return true; } catch (e) { return false; } };
 
   /* Dark text on a light accent, light text on a dark one. */
   function onAccent(hex) {
@@ -63,29 +71,41 @@
   function note(text, bad) { const n = $('thNote'); if (!n) return; n.textContent = text; n.classList.toggle('err', !!bad); }
   const NOTE = 'The start screen and the bar above the map show the banner and the title.';
 
-  /* The server's copy wins when this device starts. A change made here is sent a moment after the last edit. */
-  async function push() {
-    if (!B.net || !B.net.on || !synced) return;
-    try { rev = (await B.net.api('settings', { method: 'PUT', body: { base: rev, settings: P } })).rev; }
-    catch (e) {
-      if (e.code !== 'conflict') return note('The server did not store the appearance: ' + e.message, true);
-      /* Another device changed it meanwhile. The newest edit is kept, since nothing is lost but a colour choice. */
-      try { rev = (await B.net.api('settings')).rev; rev = (await B.net.api('settings', { method: 'PUT', body: { base: rev, settings: P } })).rev; }
-      catch (e2) { note('The server did not store the appearance: ' + e2.message, true); }
-    }
+  /* Sends this device's unsent changes. One send runs at a time, and a change made meanwhile goes out in the next one. */
+  let sending = null;
+  function push() {
+    if (!B.net || !B.net.on) return Promise.resolve();
+    if (sending) return sending.then(push);
+    sending = (async () => {
+      for (let tries = 0; tries < 3 && unsent.size; tries++) {
+        const keys = [...unsent], sent = keys.map(k => P[k]);
+        try {
+          if (!synced) await sync(true);
+          if (!synced) return; // the server did not answer: the changes wait in this browser for the next start
+          rev = (await B.net.api('settings', { method: 'PUT', body: { base: rev, settings: P } })).rev;
+          keys.forEach((k, i) => { if (P[k] === sent[i]) unsent.delete(k); }); keepUnsent();
+        } catch (e) {
+          if (e.code !== 'conflict') return note('The server did not store the appearance: ' + e.message, true);
+          synced = false; // another device changed it meanwhile: read its copy, lay the unsent changes over it, send again
+        }
+      }
+    })().finally(() => { sending = null; });
+    return sending;
   }
-  function save() {
-    try { localStorage.setItem(KEY, JSON.stringify(P)); }
-    catch (e) { note('This browser has no room left for the banner image. Remove it or pick a smaller one.', true); }
+  function save(keys) {
+    mark(keys);
+    if (!keepLocal()) note('This browser has no room left for the banner image. Remove it or pick a smaller one.', true);
     clearTimeout(timer); timer = setTimeout(push, 500);
   }
-  async function sync() {
+  /* Reads the server's copy. Settings changed here and not yet stored there stay as they are on this device. */
+  async function sync(quiet) {
     if (!B.net || !B.net.on) return;
     try {
       const r = await B.net.api('settings');
       rev = r.rev; synced = true;
-      if (r.settings) { P = clean(r.settings); try { localStorage.setItem(KEY, JSON.stringify(P)); } catch (e) { /* the server still holds it */ } apply(); fill(); }
-      else if (JSON.stringify(P) !== JSON.stringify(clean(null))) push(); // a look chosen before the server existed moves to it
+      if (r.settings) { P = merged(r.settings); keepLocal(); apply(); fill(); }
+      else if (JSON.stringify(P) !== JSON.stringify(clean(null))) mark(FIELDS); // a look chosen before the server existed moves to it
+      if (quiet !== true && unsent.size) push();
     } catch (e) { /* the look kept in this browser stays in use */ }
   }
 
@@ -98,7 +118,7 @@
     $('thDrop').hidden = !P.banner;
     for (const b of $('themeGrid').children) { const on = b.dataset.id === P.preset; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
   }
-  function change(patch) { P = clean(Object.assign({}, P, patch)); apply(); fill(); save(); }
+  function change(patch) { P = clean(Object.assign({}, P, patch)); apply(); fill(); save(Object.keys(patch).filter(k => FIELDS.indexOf(k) >= 0)); }
   function open() { note(NOTE); fill(); $('themeBack').hidden = false; $('thDone').focus(); }
   function close() { $('themeBack').hidden = true; }
 
@@ -133,15 +153,15 @@
     const colour = (id, key) => { $(id).oninput = e => change({ preset: 'custom', [key]: e.target.value }); };
     colour('thAccent', 'accent'); colour('thBg', 'bg'); colour('thPanel', 'panel'); colour('thText', 'text');
     $('thFont').onchange = e => change({ font: e.target.value });
-    $('thTitle').oninput = e => { P = clean(Object.assign({}, P, { title: e.target.value })); apply(); save(); };
+    $('thTitle').oninput = e => { P = clean(Object.assign({}, P, { title: e.target.value })); apply(); save(['title']); };
     $('thPick').onclick = () => $('thFile').click();
     $('thFile').onchange = async e => {
       const f = e.target.files[0]; e.target.value = '';
       if (!f) return;
-      try { change({ banner: await readBanner(f) }); note(NOTE); } catch (err) { note(err.message, true); }
+      try { const img = await readBanner(f); note(NOTE); change({ banner: img }); } catch (err) { note(err.message, true); }
     };
     $('thDrop').onclick = () => change({ banner: '' });
-    $('thReset').onclick = () => { P = clean(null); apply(); fill(); save(); note(NOTE); };
+    $('thReset').onclick = () => { note(NOTE); P = clean(null); apply(); fill(); save(FIELDS); };
     $('thDone').onclick = close;
     $('themeBack').addEventListener('pointerdown', e => { if (e.target === $('themeBack')) close(); });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('themeBack').hidden) { e.stopPropagation(); close(); } }, true);

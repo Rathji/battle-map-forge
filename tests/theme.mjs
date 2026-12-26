@@ -73,9 +73,13 @@ try {
   ok('bar above the map shows the banner', /url\("data:image/.test(await b.ev(`document.querySelector('.topbar').style.backgroundImage`)));
   await click('[data-tab="session"]'); await b.sleep(100); await click('#btnTheme2'); await b.sleep(150);
   ok('appearance opens from the Session tab', !(await b.ev(`document.getElementById('themeBack').hidden`)));
-  const before = await b.ev(`BMF.debug.state().tokens.length`);
-  await b.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Delete',bubbles:true}))`); await b.sleep(100);
-  ok('map shortcuts wait while the dialog is open', (await b.ev(`BMF.debug.state().tokens.length`)) === before);
+  const before = await b.ev(`BMF.debug.view().z`);
+  await b.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'+',bubbles:true}))`); await b.sleep(150);
+  ok('map shortcuts wait while the dialog is open', (await b.ev(`BMF.debug.view().z`)) === before);
+  await click('#thDone'); await b.sleep(100);
+  await b.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'+',bubbles:true}))`); await b.sleep(150);
+  ok('the same shortcut works once the dialog is closed', (await b.ev(`BMF.debug.view().z`)) > before);
+  await click('#btnTheme2'); await b.sleep(150);
   await b.shot(OUT + '/theme-table.png');
 
   await click('#thDrop'); await b.sleep(150);
@@ -90,6 +94,10 @@ try {
   await b.ev(`localStorage.setItem('bmf.prefs', JSON.stringify({ preset: 'nope', accent: 'red; background: url(//x)', bg: '#12345', font: 'comic', title: 5, banner: 'javascript:alert(1)' }))`);
   await b.goto(URL0); await b.sleep(300);
   p = await b.ev(`BMF.theme.get()`);
+  await b.ev(`localStorage.setItem('bmf.prefs', JSON.stringify({ accent: ['#aabbcc'], font: 'constructor', bg: '#101010' }))`);
+  await b.goto(URL0); await b.sleep(300);
+  const odd = await b.ev(`BMF.theme.get()`);
+  ok('odd stored types fall back one setting at a time', odd.accent === '#d4af37' && odd.font === 'serif' && odd.bg === '#101010' && /Cinzel/.test(await css('--display')), JSON.stringify(odd));
   ok('bad stored values fall back to the default', p.preset === 'arcane' && p.accent === '#d4af37' && p.bg === '#0d0a14' && p.font === 'serif' && p.title === '' && p.banner === '', JSON.stringify(p));
   await b.ev(`localStorage.setItem('bmf.prefs', '{not json')`);
   await b.goto(URL0); await b.sleep(300);
