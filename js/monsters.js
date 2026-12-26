@@ -218,14 +218,24 @@
     const heads = [];
     lines.forEach((l, i) => { if (/^#{1,6}\s+\S/.test(l)) heads.push(i); });
     if (heads.length > 1) {
-      /* A heading starts a stat block when the lines right under it hold the numbers, or when its whole section does and no heading inside it starts one.
-         The block runs to the next starting heading, to a higher heading, or to a heading of its own level that is not a usual part of a stat block. */
+      /* A heading starts a stat block when the lines right under it hold the numbers, or when its section does and no heading inside the section starts one.
+         A heading that only names a part, such as Statistics, hands the start to the heading above it.
+         A block runs to the next starting heading or to a higher heading. Text in between stays with the block above, so an import drops nothing. */
       const level = i => /^#+/.exec(lines[i])[0].length;
       const sectionEnd = k => { const x = heads.find(h => h > heads[k] && level(h) <= level(heads[k])); return x === undefined ? lines.length : x; };
       const direct = heads.map((h, k) => statLike(lines.slice(h + 1, k + 1 < heads.length ? heads[k + 1] : lines.length).join('\n')));
-      const starts = heads.filter((h, k) => direct[k] || (statLike(lines.slice(h + 1, sectionEnd(k)).join('\n')) && !heads.some((x, j) => x > h && x < sectionEnd(k) && direct[j])));
+      const forced = heads.map(() => false), start = heads.map(() => false), part = heads.map(() => false);
+      heads.forEach((h, k) => {
+        if (!direct[k] || !PARTS.test(plainName(lines[h]).replace(/[:.]$/, ''))) return;
+        for (let j = k - 1; j >= 0; j--) if (level(heads[j]) < level(h)) { part[k] = true; forced[j] = true; break; }
+      });
+      for (let k = heads.length - 1; k >= 0; k--) {
+        const end = sectionEnd(k);
+        start[k] = !part[k] && (forced[k] || direct[k] || (statLike(lines.slice(heads[k] + 1, end).join('\n')) && !heads.some((x, j) => j > k && x < end && start[j])));
+      }
+      const starts = heads.filter((h, k) => start[k]);
       for (const h of starts) {
-        const stop = heads.find(x => x > h && (starts.indexOf(x) >= 0 || level(x) < level(h) || (level(x) === level(h) && !PARTS.test(plainName(lines[x])))));
+        const stop = heads.find(x => x > h && (starts.indexOf(x) >= 0 || level(x) < level(h)));
         out.push(fromText(lines.slice(h + 1, stop === undefined ? lines.length : stop).join('\n'), plainName(lines[h])));
       }
       if (out.length) return out;
