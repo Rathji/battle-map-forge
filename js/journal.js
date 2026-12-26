@@ -44,17 +44,18 @@
   /* Takes a merged journal. When another device or tab changed the note open here after the user typed in it, the user's version is kept as a note of its own. */
   function adopt(next) {
     const mine = cur && J.find(x => x.id === cur);
+    let roomy = true;
     J = next;
     const theirs = mine && J.find(x => x.id === cur);
     if (!mine || mine.deleted || !theirs || theirs.updated === mine.updated) return;
-    /* A change that started from this device's latest text replaces it. One that started from older text was made without seeing it. */
-    const unseen = typed && theirs.from < mine.updated && (theirs.deleted || theirs.text !== mine.text || theirs.title !== mine.title);
+    /* A change that started from exactly this device's latest text replaces it. Any other start means it was made without seeing that text. A larger stamp alone proves nothing. */
+    const unseen = typed && theirs.from !== mine.updated && (theirs.deleted || theirs.text !== mine.text || theirs.title !== mine.title);
     if (unseen) {
       J = clean([{ id: newId(), title: (mine.title + ' (this device)').slice(0, 80), date: mine.date, text: mine.text, updated: stamp(), from: 0 }].concat(J));
-      kept = true; keepLocal(); clearTimeout(timer); timer = setTimeout(push, 700); // the copy exists only here until it is stored and sent
+      kept = true; roomy = keepLocal(); clearTimeout(timer); timer = setTimeout(push, 700); // the copy exists only here until it is stored and sent
     }
     typed = false;
-    const said = 'Another device changed this note. The version typed here is kept as a separate note.';
+    const said = 'Another device changed this note. The version typed here is kept as a separate note.' + (roomy ? '' : ' This browser has no room to store it, so keep this page open until it is saved on the server.');
     if (theirs.deleted) { showList(); if (unseen) { $('jHint').textContent = said; $('jHint').classList.add('err'); } }
     else { fill(theirs); if (unseen) status(said, true); }
   }
@@ -74,11 +75,11 @@
           rev = (await B.net.api('journal', { method: 'PUT', body: { base: rev, journal: { entries: J } } })).rev;
           if (sent === JSON.stringify(J)) return kept ? undefined : status('Saved on the server.');
         } catch (e) {
-          if (e.code !== 'conflict') return status('Not saved on the server yet: ' + e.message + (keepLocal() ? ' The notes stay in this browser.' : ' This browser has no room for them either, so keep this page open.'), true);
+          if (e.code !== 'conflict') return kept = false, status('Not saved on the server yet: ' + e.message + (keepLocal() ? ' The notes stay in this browser.' : ' This browser has no room for them either, so keep this page open.'), true);
           synced = false;
         }
       }
-      status('Not saved on the server yet: other devices keep changing the notes. The next edit tries again.', true);
+      kept = false; status('Not saved on the server yet: other devices keep changing the notes. The next edit tries again.', true);
     })().finally(() => { sending = null; });
     return sending;
   }
@@ -132,7 +133,7 @@
   function open() { $('journalBack').hidden = false; showList(); $('jNew').focus(); }
   function edit(id, viaList) {
     const e = J.find(x => x.id === id && !x.deleted); if (!e) return;
-    cur = id; fromList = viaList !== false; typed = false; disarm();
+    cur = id; fromList = viaList !== false; typed = false; kept = false; disarm();
     $('journalBack').hidden = false; $('jListView').hidden = true; $('jEdit').hidden = false; $('journalTitle').textContent = 'Session note';
     $('jBack').hidden = false;
     fill(e); status(B.net && B.net.on ? '' : 'Saved in this browser.');

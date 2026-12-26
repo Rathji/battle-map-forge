@@ -108,6 +108,10 @@ try {
   await setVal('jText', 'typed a third time'); await b.sleep(100);
   await b.ev(`(()=>{const e=BMF.journal.all().find(x=>x.id==='ahead');window.dispatchEvent(new StorageEvent('storage',{key:'bmf.journal',newValue:JSON.stringify({entries:[{id:'ahead',deleted:true,updated:e.updated+50,from:e.updated-1}]})}))})()`); await b.sleep(150);
   ok('a note removed elsewhere without seeing the text typed here keeps that text', !(await hidden('jListView')) && /kept as a separate note/.test(await text('#jHint')) && (await b.ev(`BMF.journal.entries().some(n=>n.text==='typed a third time')`)) && !(await b.ev(`BMF.journal.entries().some(n=>n.id==='ahead')`)));
+  /* A larger stamp alone is no proof that the other change saw the text typed here. */
+  await b.ev(`(()=>{BMF.journal.add();document.getElementById('jText').value='typed and unsent';document.getElementById('jText').dispatchEvent(new Event('input'));const e=BMF.journal.entries().find(n=>n.text==='typed and unsent');window.dispatchEvent(new StorageEvent('storage',{key:'bmf.journal',newValue:JSON.stringify({entries:[{id:e.id,title:e.title,date:e.date,text:'written elsewhere',updated:e.updated+900,from:e.updated+500}]})}))})()`); await b.sleep(150);
+  ok('a change that started from another version keeps the text typed here', await b.ev(`BMF.journal.entries().some(n=>n.text==='typed and unsent'&&/this device/.test(n.title))&&BMF.journal.entries().some(n=>n.text==='written elsewhere')`));
+  await click('#jDone'); await b.sleep(100);
   await b.ev(`(()=>{BMF.journal.add();document.getElementById('jText').value='x';document.getElementById('jText').dispatchEvent(new Event('input'));const e=BMF.journal.entries().find(n=>n.text==='x');window.__id=e.id;})()`); await b.sleep(100);
   await setVal('jText', 'typed after the merge'); await b.sleep(100);
   ok('typing after the merge edits the open note', (await b.ev(`BMF.journal.entries().find(n=>n.id===window.__id).text`)) === 'typed after the merge');
