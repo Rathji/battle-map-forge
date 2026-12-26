@@ -43,7 +43,7 @@
       tokens: S.tokens.map(t => ({
         name: t.name, position: { x: t.x, y: t.y }, size: { x: t.w, y: t.h }, hp: t.hp, vision: t.vision, color: t.color,
         image: isWebAddress(t.img) ? t.img : (t.img && t.img.indexOf('lib:') === 0 ? t.img : ''),
-        initiative: t.init, in_tracker: t.inInit, current: S.initCurrent === t.id
+        initiative: t.init, in_tracker: t.inInit, current: S.initCurrent === t.id, stat_block: t.sb || ''
       })),
       image: imageBase64 || ''
     };
@@ -185,7 +185,7 @@
       if (t.in_tracker) anyInit = true;
       return {
         id, name: t.name, x: U.num(pos.x, 0) - ox, y: U.num(pos.y, 0) - oy, w: size.x || t.w, h: size.y || t.h,
-        hp: t.hp, vision: t.vision, color: t.color, img: t.image || t.img || '', init: t.initiative, inInit: !!t.in_tracker
+        hp: t.hp, vision: t.vision, color: t.color, img: t.image || t.img || '', init: t.initiative, inInit: !!t.in_tracker, sb: t.stat_block
       };
     });
     let map = { id: 'dungeon', name: 'Dungeon', src: null };

@@ -45,6 +45,9 @@ Opened from a file or a plain web host, the app keeps everything in the browser 
 | `js/store.js` | Saved tables, in the browser or on the server |
 | `js/theme.js` | Appearance: themes, colours, campaign title and banner image |
 | `js/journal.js` | Session notes: a dated journal for the whole campaign |
+| `js/monsters.js` | The monster library, your own stat blocks and pictures, and the token sheet |
+| `js/srd51.js`, `js/srd52.js` | The built-in monsters for the 2014 and the 2024 rules, built by `tools/build-srd.mjs` |
+| `tools/` | The script that builds the monster lists, and its YAML reader |
 | `js/app.js` | Table state, rendering, input and panels |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline caching and install |
 | `server/server.js` | The optional server: saved tables as files and the network player display |
@@ -56,4 +59,11 @@ Opened from a file or a plain web host, the app keeps everything in the browser 
 
 ## Licence
 
-MIT. See `LICENSE`.
+The app is MIT licensed. See `LICENSE`.
+
+The built-in monster lists in `js/srd51.js` and `js/srd52.js` are a different work under a different licence:
+
+- This work includes material taken from the System Reference Document 5.1 ("SRD 5.1") by Wizards of the Coast LLC and available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License available at https://creativecommons.org/licenses/by/4.0/legalcode.
+- This work includes material from the System Reference Document 5.2 ("SRD 5.2") by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+The lists were converted from the SRD data in the Foundry Virtual Tabletop dnd5e system. The conversion computes attack bonuses, damage and save DCs from each monster's abilities, so a number may differ from the printed document. Battle-Map-Forge is not affiliated with, endorsed or sponsored by Wizards of the Coast.

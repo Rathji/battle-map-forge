@@ -122,6 +122,18 @@
     rev: id => revs.get(id),
     setRev(id, rev) { if (Number.isInteger(rev)) revs.set(id, rev); else revs.delete(id); }
   };
+  /* One named document kept on this device apart from the tables, such as the user's own stat blocks. */
+  const DOC = '~doc.', LS_DOC = 'bmf.doc.';
+  local.getDoc = async function (name) {
+    const d = await open();
+    if (d) return (await run(d, 'readonly', t => t.objectStore(DATA).get(DOC + name))) || null;
+    try { return JSON.parse(localStorage.getItem(LS_DOC + name)); } catch (e) { return null; }
+  };
+  local.putDoc = async function (name, value) {
+    const d = await open();
+    if (d) return run(d, 'readwrite', t => { t.objectStore(DATA).put(value, DOC + name); });
+    localStorage.setItem(LS_DOC + name, JSON.stringify(value));
+  };
   local.add = local.save; local.rev = () => undefined; local.setRev = () => {};
 
   B.dbLocal = local;

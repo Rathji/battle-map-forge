@@ -13,9 +13,10 @@ const ID = /^[A-Za-z0-9_-]{1,40}$/;
 const LOOPBACK = ['127.0.0.1', '::1', 'localhost'];
 const plain = v => !!v && typeof v === 'object' && !Array.isArray(v);
 /* Whole-server documents and the shape each must have. */
-const DOCS = { settings: plain, journal: v => plain(v) && Array.isArray(v.entries) && v.entries.length <= 600 && v.entries.every(plain) };
+const entries = max => v => plain(v) && Array.isArray(v.entries) && v.entries.length <= max && v.entries.every(plain);
+const DOCS = { settings: plain, journal: entries(600), monsters: entries(2000) };
 /* The journal may hold 600 notes of 16000 characters, and one character can take 4 bytes. */
-const DOC_BODY = { settings: MAX_GROUP_BODY, journal: MAX_BODY };
+const DOC_BODY = { settings: MAX_GROUP_BODY, journal: MAX_BODY, monsters: MAX_BODY };
 
 function options(argv, env) {
   const o = { host: env.BMF_HOST || '127.0.0.1', port: Number(env.BMF_PORT) || 8777, data: env.BMF_DATA || path.join(ROOT, 'data'), password: env.BMF_PASSWORD || '', open: false, publicUrl: env.BMF_PUBLIC_URL || '',
@@ -186,7 +187,7 @@ async function create(o) {
       }
     }
     if (parts.length === 1 && Object.prototype.hasOwnProperty.call(DOCS, parts[0])) {
-      /* One object each for the whole server: the appearance, and the session notes. A save names the revision it started from. */
+      /* One object each for the whole server: the appearance, the session notes, and the user's own stat blocks and monster pictures. A save names the revision it started from. */
       const name = parts[0], file = path.join(o.data, name + '.json');
       const read = async () => { const text = await fsp.readFile(file, 'utf8').catch(e => { if (e.code === 'ENOENT') return 'null'; throw e; }); return { text, rev: sha(text).toString('hex').slice(0, 16) }; };
       if (m === 'GET') { const s = await read(); return send(res, 200, { rev: s.rev, [name]: JSON.parse(s.text) }); }

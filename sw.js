@@ -1,6 +1,6 @@
 /* Battle-Map-Forge: keeps the app's own files on this device so it opens without a connection. */
-const CACHE = 'bmf-v3';
-const FILES = ['./', 'index.html', 'css/style.css', 'js/data.js', 'js/maps.js', 'js/kit.js', 'js/io.js', 'js/store.js', 'js/theme.js', 'js/journal.js', 'js/app.js',
+const CACHE = 'bmf-v4';
+const FILES = ['./', 'index.html', 'css/style.css', 'js/data.js', 'js/maps.js', 'js/kit.js', 'js/io.js', 'js/store.js', 'js/theme.js', 'js/journal.js', 'js/monsters.js', 'js/srd51.js', 'js/srd52.js', 'js/app.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {

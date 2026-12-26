@@ -53,6 +53,7 @@
       </div>
       <button id="btnUpload" class="btn ghost" hidden></button>
       <button id="btnInstall" class="btn ghost" hidden>Install as an app</button>
+      <button id="btnMonsters" class="btn ghost">Monsters and stat blocks</button>
       <button id="btnTheme" class="btn ghost">Appearance</button>
       <button id="btnHow" class="btn ghost">How it works</button>
       </aside>
@@ -110,6 +111,7 @@
           <button id="btnPV" title="Player View" aria-label="Player View" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>
           <button id="btnDisplay" title="Player display in a second window" aria-label="Player display in a second window" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg></button>
           <button id="btnZoomSel" title="Zoom to selected token" aria-label="Zoom to selected token"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+          <button id="btnSheet" title="Token sheet: name, picture and stat block" aria-label="Token sheet"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg></button>
           <button id="btnZoomIn" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           <button id="btnZoomOut" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
           <button id="btnFit" title="Fit to screen" aria-label="Fit to screen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="9" y="9" width="6" height="6"/></svg></button>
@@ -183,6 +185,9 @@
         <h2>Import characters</h2>
         <p class="sub">Tap a portrait to place that character on the map.</p>
         <div id="library"></div>
+        <h3>Monsters</h3>
+        <p class="sub">The monster library holds the built-in SRD monsters and your own stat blocks. A double press on a token opens its sheet.</p>
+        <button id="btnMonsters2" class="btn">Monster library</button>
         <h3>Custom characters</h3>
         <p class="sub">One character per line. Every field after the name is optional.</p>
         <pre class="fmt">Name | HP | Vision | Colour | Portrait address
@@ -335,6 +340,8 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Getting around.</b> Drag empty space to pan. Use the mouse wheel, the + and − keys or a two-finger pinch to zoom. Press F to fit the map.</li>
         <li><b>Install.</b> Opened from a web address, the app keeps its own files on this device and then opens without a connection. Chrome, Edge and Android offer "Install as an app" on the start screen. On an iPhone or iPad, use Share, then Add to Home Screen.</li>
         <li><b>Session notes.</b> The start screen keeps a dated journal for the whole campaign. The Notes tab opens it from a table. Each table also has its own short notebook.</li>
+        <li><b>Monsters.</b> The monster library lists the SRD monsters for the 2014 or the 2024 rules, chosen per table. Add to map places a monster with its hit points, size and stat block. Import reads your own stat blocks from text or JSON, and they stay private.</li>
+        <li><b>Token sheet.</b> A double press on a token, or the sheet button beside the map, opens its sheet. The sheet changes the name, hit points, vision, colour, size and picture, and links a stat block. Players never see hit points or stat blocks.</li>
         <li><b>Appearance.</b> The Appearance button on the start screen and in the Session tab picks a theme, custom colours, heading lettering, a campaign title and a banner image.</li>
         <li><b>Saving.</b> Every table saves on this device as you play. The start screen lists the saved tables, and Continue opens the latest one. Name a table in the Session tab.</li>
       </ul>
@@ -410,6 +417,93 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
   </div>
 </div>
 
+<div id="monBack" class="modal-back" hidden>
+  <div id="monDlg" class="modal wide" role="dialog" aria-modal="true" aria-labelledby="monTitle" hidden>
+    <div id="monV_list" class="jview">
+      <h2 id="monTitle">Monsters and stat blocks</h2>
+      <p id="monHint" class="sub"></p>
+      <div class="mon-filters">
+        <input id="monSearch" type="search" maxlength="60" placeholder="Search by name or type" autocomplete="off" aria-label="Search">
+        <select id="monRules" aria-label="Rules"><option value="5.2">2024 rules (SRD 5.2)</option><option value="5.1">2014 rules (SRD 5.1)</option></select>
+        <select id="monSource" aria-label="Source"><option value="all">All</option><option value="srd">Built in</option><option value="own">Yours</option></select>
+        <select id="monCr" aria-label="Challenge"><option value="">Any challenge</option><option value="a">CR 0 to 1</option><option value="b">CR 2 to 4</option><option value="c">CR 5 to 10</option><option value="d">CR 11 to 16</option><option value="e">CR 17 and up</option></select>
+      </div>
+      <div id="monList" class="jlist"></div>
+      <p id="monCount" class="sub"></p>
+      <p class="fine mon-credit">Built-in monsters are from the System Reference Document 5.1 and the System Reference Document 5.2 by Wizards of the Coast LLC, used under the Creative Commons Attribution 4.0 International License.</p>
+      <div class="modal-actions">
+        <button id="monImport" class="btn">Import</button>
+        <button id="monNew" class="btn">New stat block</button>
+        <button id="monClose" class="btn gold">Close</button>
+      </div>
+    </div>
+    <div id="monV_block" class="jview" hidden>
+      <div class="mon-head">
+        <img id="monPic" class="mon-pic" alt="" hidden>
+        <div><h2 id="monName"></h2><p id="monSub" class="sub"></p></div>
+      </div>
+      <div id="monBody" class="statblock"></div>
+      <div class="row mon-tools">
+        <button id="monPicSet" class="btn sm">Set picture</button>
+        <button id="monPicDrop" class="btn sm danger" hidden>Remove picture</button>
+        <button id="monCopy" class="btn sm">Copy to edit</button>
+        <button id="monEdit" class="btn sm" hidden>Edit</button>
+        <button id="monDelete" class="btn sm danger" hidden>Delete</button>
+      </div>
+      <p id="monNoTable" class="sub" hidden>Open a table to place this monster on its map.</p>
+      <div class="modal-actions">
+        <button id="monBackBtn" class="btn">Back to the list</button>
+        <span id="monAddRow" class="mon-add"><label>Count <input id="monQty" type="number" min="1" max="20" value="1"></label><button id="monAdd" class="btn gold">Add to map</button></span>
+        <button id="monLink" class="btn gold" hidden></button>
+      </div>
+    </div>
+    <div id="monV_edit" class="jview" hidden>
+      <h2 id="monEditTitle">New stat block</h2>
+      <div class="mon-fields">
+        <label class="field"><span>Name</span><input id="meName" type="text" maxlength="60" autocomplete="off"></label>
+        <label class="field"><span>Armor class</span><input id="meAc" type="number" min="0" max="99"></label>
+        <label class="field"><span>Hit points</span><input id="meHp" type="number" min="0" max="99999"></label>
+        <label class="field"><span>Challenge</span><input id="meCr" type="text" maxlength="6" autocomplete="off" placeholder="1/2"></label>
+        <label class="field"><span>Token size</span><select id="meSize"><option value="1">1 cell</option><option value="2">2 cells</option><option value="3">3 cells</option><option value="4">4 cells</option><option value="5">5 cells</option><option value="6">6 cells</option><option value="7">7 cells</option><option value="8">8 cells</option></select></label>
+      </div>
+      <label class="field mon-text"><span>Text. Two stars make **bold**, one makes *italic*, and ## starts a heading.</span><textarea id="meText" maxlength="20000" spellcheck="true"></textarea></label>
+      <div id="meErr" class="err" hidden></div>
+      <div class="modal-actions"><button id="meCancel" class="btn">Cancel</button><button id="meSave" class="btn gold">Save</button></div>
+    </div>
+    <div id="monV_import" class="jview" hidden>
+      <h2>Import stat blocks</h2>
+      <p class="sub">Paste a stat block with its name on the first line, or choose text, Markdown or JSON files. A file may hold several stat blocks under headings. Imported stat blocks stay in this browser, or in the server's data folder when a server runs the app.</p>
+      <label class="field mon-text"><span>Stat block text</span><textarea id="miText" spellcheck="false" placeholder="Ash Hound&#10;Medium fiend, neutral evil&#10;Armor Class 14&#10;Hit Points 33 (6d8 + 6)"></textarea></label>
+      <label class="field"><span>Or files</span><input id="miFile" type="file" accept=".md,.markdown,.txt,.json,text/plain,text/markdown,application/json" multiple></label>
+      <p id="miNote" class="sub"></p>
+      <div class="modal-actions"><button id="miCancel" class="btn">Cancel</button><button id="miRun" class="btn gold">Import</button></div>
+    </div>
+    <p id="monNote" class="sub mon-note"></p>
+  </div>
+  <div id="sheetDlg" class="modal wide" role="dialog" aria-modal="true" aria-labelledby="shTitle" hidden>
+    <h2 id="shTitle">Token sheet</h2>
+    <div class="sheet-top">
+      <div class="sheet-pic">
+        <img id="shPic" class="mon-pic big" alt="" hidden><div id="shPicNone" class="mon-pic big none">No picture</div>
+        <button id="shPicSet" class="btn sm">Choose picture</button>
+        <button id="shPicDrop" class="btn sm danger" hidden>Remove picture</button>
+      </div>
+      <div class="mon-fields">
+        <label class="field wide"><span>Name</span><input id="shName" type="text" maxlength="60" autocomplete="off"></label>
+        <label class="field"><span>Hit points</span><input id="shHp" type="number" min="0" max="99999"></label>
+        <label class="field"><span>Vision in cells</span><input id="shVision" type="number" min="0" max="60"></label>
+        <label class="field"><span>Size</span><select id="shSize"><option value="1">1 cell</option><option value="2">2 cells</option><option value="3">3 cells</option><option value="4">4 cells</option><option value="5">5 cells</option><option value="6">6 cells</option><option value="7">7 cells</option><option value="8">8 cells</option></select></label>
+        <label class="field"><span>Colour</span><input id="shColour" type="color"></label>
+      </div>
+    </div>
+    <div class="row sheet-link"><span id="shBlockName" class="sub"></span><button id="shLink" class="btn sm">Link a stat block</button><button id="shUnlink" class="btn sm danger" hidden>Unlink</button></div>
+    <div id="shBody" class="statblock" hidden></div>
+    <div id="shErr" class="err" hidden></div>
+    <div class="modal-actions"><button id="shCancel" class="btn">Cancel</button><button id="shDone" class="btn gold">Done</button></div>
+  </div>
+  <input id="monFile" type="file" accept="image/*" hidden>
+</div>
+
 <script src="js/data.js"></script>
 <script src="js/maps.js"></script>
 <script src="js/kit.js"></script>
@@ -417,6 +511,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
 <script src="js/store.js"></script>
 <script src="js/theme.js"></script>
 <script src="js/journal.js"></script>
+<script src="js/monsters.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -41,6 +41,8 @@ window.BMF = window.BMF || {};
         name: String(o.name == null ? '' : o.name).trim().slice(0, 60) || 'Token',
         color: util.colour(o.color) || DEFAULT_COLOUR,
         img: typeof o.img === 'string' && o.img ? o.img : '',
+        /* The linked stat block: a built-in monster by rules and name, or one of the user's own by id. */
+        sb: typeof o.sb === 'string' && /^(srd:5\.[12]:.{1,80}|own:[A-Za-z0-9_-]{1,60})$/.test(o.sb) ? o.sb : '',
         hp: util.int(o.hp, 0, 99999, 0),
         vision: util.int(o.vision, 0, 60, 12),
         w, h,
