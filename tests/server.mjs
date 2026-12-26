@@ -103,6 +103,18 @@ try {
   refused = '';
   try { options(['--allow-host', 'bad/name'], {}); } catch (e) { refused = e.message; }
   ok('refuses a malformed host name', /plain host name/.test(refused), refused);
+  refused = '';
+  for (const bad of ['map.example.org', 'ftp://map.example.org/', 'http://map.example.org/?a=1', 'http://u:p@map.example.org/']) { try { options(['--public-url', bad], {}); refused += 'accepted ' + bad + ' '; } catch (e) { if (!/--public-url/.test(e.message)) refused += e.message; } }
+  ok('refuses a malformed public address', refused === '', refused);
+  refused = '';
+  try { options(['--public-url'], { BMF_PUBLIC_URL: 'http://192.168.1.20:9000/' }); } catch (e) { refused = e.message; }
+  ok('refuses a public address option with no value', /--public-url needs/.test(refused), refused);
+  ok('public address drops index.html', options(['--public-url', 'http://192.168.1.20:9000/map/index.html'], {}).publicUrl === 'http://192.168.1.20:9000/map/' && options(['--public-url', 'http://192.168.1.20:9000/myindex.html'], {}).publicUrl === 'http://192.168.1.20:9000/myindex.html/');
+  ok('public address host is answered to', options(['--public-url', 'https://Map.Example.org/'], {}).allow.join() === 'map.example.org' && options(['--public-url', 'http://localhost:8777/'], {}).allow.length === 0 && options(['--public-url', 'http://map.example.org/', '--allow-host', 'map.example.org'], {}).allow.length === 1);
+  refused = '';
+  try { await create(options(['--public-url', 'http://map.example.org/', '--port', '0', '--data', open.data], {})); } catch (e) { refused = e.message; }
+  ok('refuses a public address with no password', /no password/.test(refused), refused);
+  ok('public address gets a closing slash', options(['--public-url', 'http://192.168.1.20:9000'], {}).publicUrl === 'http://192.168.1.20:9000/' && options([], { BMF_PUBLIC_URL: 'https://map.example.org/table' }).publicUrl === 'https://map.example.org/table/');
 
   /* ---------- With a password ---------- */
   const secret = randomUUID();
@@ -128,6 +140,8 @@ try {
 
   /* A proxy passes its own host name through. A new password ends the old display addresses. */
   const proxied = await serve({ BMF_PASSWORD: secret, BMF_ALLOW_HOST: 'map.example.org' });
+  const named = await serve({ BMF_PASSWORD: secret, BMF_PUBLIC_URL: 'http://tv.example.org:9000/' });
+  ok('a local server answers to its public address', (await rawGet(named.port, '/api/info', 'tv.example.org:9000')) === 200 && (await rawGet(named.port, '/api/info', 'other.example.org')) === 403);
   ok('an allowed host name is accepted', (await rawGet(proxied.port, '/api/info', 'map.example.org')) === 200 && (await rawGet(proxied.port, '/api/info', 'other.example.org')) === 403);
   for (let i = 0; i < 15; i++) await call(proxied.url, 'api/login', { method: 'POST', body: 'password=x', type: 'text/plain' });
   r = await call(proxied.url, 'api/login', { method: 'POST', body: { password: secret } });
@@ -137,7 +151,7 @@ try {
   ok('display key changes with the password', changed.displayKey.length === 24 && changed.displayKey !== proxied.key);
 
   /* ---------- Two browsers on one server ---------- */
-  const site = await serve({ BMF_PASSWORD: secret });
+  const site = await serve({ BMF_PASSWORD: secret, BMF_PUBLIC_URL: 'http://192.168.1.20:9000' });
   token = (await call(site.url, 'api/login', { method: 'POST', body: { password: secret } })).body.token; // each data folder signs its own tokens
   const a = await launch(9340); browsers.push(a);
   await a.goto(site.url); await a.sleep(600);
@@ -152,6 +166,8 @@ try {
   ok('demo table reached the server', (await call(site.url, 'api/tables', { token })).body.some(t => t.id === id && t.tokens === 5));
   ok('nothing kept in this browser', (await a.ev(`BMF.dbLocal.list().then(l=>l.length)`)) === 0);
   ok('display address carries the key', (await a.ev(`document.getElementById('netDisplayUrl').value`)).endsWith('?display=1&k=' + site.key) && !(await a.ev(`document.getElementById('netDisplay').hidden`)));
+  ok('display address uses the public address', (await a.ev(`document.getElementById('netDisplayUrl').value`)) === 'http://192.168.1.20:9000/?display=1&k=' + site.key && !(await a.ev(`document.getElementById('netDisplayUrl').hidden`)));
+  ok('public address stays hidden before sign-in', !('publicUrl' in (await call(site.url, 'api/info')).body) && (await call(site.url, 'api/info', { token })).body.publicUrl === 'http://192.168.1.20:9000/');
 
   /* The display on a third device: no opener, fed by the server. */
   const d = await launch(9342); browsers.push(d);

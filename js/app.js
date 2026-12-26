@@ -2186,9 +2186,9 @@
     await migrate(); await refreshLobby();
     /* The address a television or tablet opens. A server that accepts only this computer has none to give. */
     const here = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname), host = here && info.addresses[0] ? info.addresses[0] + ':' + info.port : location.host;
-    const none = info.local && here; // reached on this computer's own name, and no other address is open
+    const none = !info.publicUrl && info.local && here; // reached on this computer's own name, and no other address is open
     $('netDisplay').hidden = false; $('netDisplayUrl').hidden = none;
-    $('netDisplayUrl').value = location.protocol + '//' + host + location.pathname + '?display=1' + (info.displayKey ? '&k=' + info.displayKey : '');
+    $('netDisplayUrl').value = (info.publicUrl || location.protocol + '//' + host + location.pathname) + '?display=1' + (info.displayKey ? '&k=' + info.displayKey : '');
     $('netDisplayNote').textContent = none ? (info.proxy ? 'Open this page through the proxy address to get the display address for another device.' : 'The server accepts only this computer. Start it with a password and --host 0.0.0.0 to show the map on another device.')
       : 'Open this address on the television or tablet. It shows what players may see and cannot change anything.';
     const mine = await B.dbLocal.list().catch(() => []);
