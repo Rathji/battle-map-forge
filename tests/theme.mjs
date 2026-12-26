@@ -61,6 +61,12 @@ try {
   await b.ev(`(()=>{const dt=new DataTransfer();dt.items.add(new File(['not a picture'],'notes.txt',{type:'text/plain'}));const i=document.getElementById('thFile');i.files=dt.files;i.dispatchEvent(new Event('change'));})()`); await b.sleep(500);
   ok('a file that is not an image is refused with a message', /not an image/.test(await b.ev(`document.getElementById('thNote').textContent`)) && /^data:image\/jpeg/.test((await prefs()).banner));
 
+  /* A browser with no room stores neither the new look nor a note to send it later. */
+  await b.ev(`(()=>{const real=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='bmf.prefs')throw new DOMException('full','QuotaExceededError');return real.call(this,k,v)};BMF.theme.set({accent:'#00ff88'});Storage.prototype.setItem=real})()`); await b.sleep(100);
+  ok('a full browser store shows a message', /no room left/.test(await b.ev(`document.getElementById('thNote').textContent`)));
+  ok('a change that was not stored is not queued for a later send', !/accent/.test(String(await b.ev(`localStorage.getItem('bmf.prefs.unsent')`))) && (await prefs()).accent === '#ff00aa');
+  await setVal('thAccent', '#ff00aa'); await b.sleep(100);
+
   await b.ev(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await b.sleep(100);
   ok('Escape closes the dialog', await b.ev(`document.getElementById('themeBack').hidden`));
 

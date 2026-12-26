@@ -43,8 +43,10 @@
   /* The settings changed on this device and not yet stored by the server. Kept in the browser, so a closed page or a lost connection does not drop them. */
   const FIELDS = ['preset', 'accent', 'bg', 'panel', 'text', 'font', 'title', 'banner'];
   const unsent = new Set((() => { try { const a = JSON.parse(localStorage.getItem(DIRTY) || '[]'); return Array.isArray(a) ? a.filter(k => FIELDS.indexOf(k) >= 0) : []; } catch (e) { return []; } })());
-  const keepUnsent = () => { try { unsent.size ? localStorage.setItem(DIRTY, JSON.stringify([...unsent])) : localStorage.removeItem(DIRTY); } catch (e) { /* storage unavailable */ } };
-  const mark = keys => { keys.forEach(k => unsent.add(k)); keepUnsent(); };
+  /* Settings whose new value this browser could not store. They are sent while the page is open, and never named in storage, since a reload would send the old value. */
+  const unstored = new Set();
+  const keepUnsent = () => { const a = [...unsent].filter(k => !unstored.has(k)); try { a.length ? localStorage.setItem(DIRTY, JSON.stringify(a)) : localStorage.removeItem(DIRTY); } catch (e) { /* storage unavailable */ } };
+  const mark = (keys, stored) => { keys.forEach(k => { unsent.add(k); if (!stored) unstored.add(k); }); if (stored) unstored.clear(); keepUnsent(); };
   /* The server's copy, with this device's unsent changes laid over it. A change made elsewhere to another setting survives. */
   const merged = theirs => { const m = Object.assign({}, clean(theirs)); unsent.forEach(k => { m[k] = P[k]; }); return clean(m); };
   const keepLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(P)); return true; } catch (e) { return false; } };
@@ -78,10 +80,10 @@
     if (sending) return sending.then(push);
     sending = (async () => {
       for (let tries = 0; tries < 3 && unsent.size; tries++) {
-        const keys = [...unsent], sent = keys.map(k => P[k]);
         try {
           if (!synced) await sync(true);
           if (!synced) return; // the server did not answer: the changes wait in this browser for the next start
+          const keys = [...unsent], sent = keys.map(k => P[k]);
           rev = (await B.net.api('settings', { method: 'PUT', body: { base: rev, settings: P } })).rev;
           keys.forEach((k, i) => { if (P[k] === sent[i]) unsent.delete(k); }); keepUnsent();
         } catch (e) {
@@ -93,8 +95,9 @@
     return sending;
   }
   function save(keys) {
-    mark(keys);
-    if (!keepLocal()) note('This browser has no room left for the banner image. Remove it or pick a smaller one.', true);
+    const stored = keepLocal(); // the whole look is written at once, so success covers every setting
+    mark(keys, stored);
+    if (!stored) note('This browser has no room left for the banner image. Remove it or pick a smaller one.', true);
     clearTimeout(timer); timer = setTimeout(push, 500);
   }
   /* Reads the server's copy. Settings changed here and not yet stored there stay as they are on this device. */
@@ -104,7 +107,7 @@
       const r = await B.net.api('settings');
       rev = r.rev; synced = true;
       if (r.settings) { P = merged(r.settings); keepLocal(); apply(); fill(); }
-      else if (JSON.stringify(P) !== JSON.stringify(clean(null))) mark(FIELDS); // a look chosen before the server existed moves to it
+      else if (JSON.stringify(P) !== JSON.stringify(clean(null))) mark(FIELDS, true); // a look chosen before the server existed moves to it
       if (quiet !== true && unsent.size) push();
     } catch (e) { /* the look kept in this browser stays in use */ }
   }
