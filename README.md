@@ -44,6 +44,7 @@ Opened from a file or a plain web host, the app keeps everything in the browser 
 | `js/io.js` | Scene file import and export |
 | `js/store.js` | Saved tables, in the browser or on the server |
 | `js/theme.js` | Appearance: themes, colours, campaign title and banner image |
+| `js/journal.js` | Session notes: a dated journal for the whole campaign |
 | `js/app.js` | Table state, rendering, input and panels |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Offline caching and install |
 | `server/server.js` | The optional server: saved tables as files and the network player display |

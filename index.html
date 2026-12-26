@@ -31,8 +31,11 @@
       <button class="btn gold big" type="submit">Sign in</button>
     </form>
     <div class="lobby-actions">
+      <section class="dash-main" aria-label="Tables">
+      <div class="pair">
       <button id="btnNew" class="btn gold big">New blank table<small>An empty 22 × 17 dungeon grid</small></button>
       <button id="btnDemo" class="btn big">Solo demo<small>Meadow Clearing with five heroes placed</small></button>
+      </div>
       <div id="continueRow" class="continue-row" hidden>
         <button id="btnContinue" class="btn big">Continue last table<small id="continueInfo"></small></button>
         <button id="btnDeleteSave" class="btn danger">Delete save</button>
@@ -41,10 +44,18 @@
         <div class="lib-title">Saved tables</div>
         <div id="tableRows"></div>
       </div>
+      <p id="dashStats" class="sub"></p>
+      </section>
+      <aside class="dash-side">
+      <div class="panel">
+        <div class="panel-head"><span class="lib-title">Session notes <i id="dashNoteCount"></i></span><button id="btnNoteNew" class="btn sm">New note</button></div>
+        <div id="dashNotes" class="jlist"></div>
+      </div>
       <button id="btnUpload" class="btn ghost" hidden></button>
       <button id="btnInstall" class="btn ghost" hidden>Install as an app</button>
       <button id="btnTheme" class="btn ghost">Appearance</button>
       <button id="btnHow" class="btn ghost">How it works</button>
+      </aside>
     </div>
     <p id="storeNote" class="fine">Everything stays on this device. Nothing is sent anywhere.</p>
     </div>
@@ -133,7 +144,8 @@
 
       <div class="pane" data-pane="notes">
         <h2>Notes</h2>
-        <p class="sub">A personal notebook. Notes stay on this device and save with the table.</p>
+        <p class="sub">A notebook for this table. It saves with the table. Session notes belong to the whole campaign.</p>
+        <button id="btnJournal" class="btn sm">Session notes</button>
         <div id="notesList" class="notes"></div>
         <form id="noteForm" class="note-form">
           <input id="noteInput" type="text" maxlength="400" placeholder="Write a note to yourself" autocomplete="off">
@@ -322,6 +334,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Initiative.</b> In the Initiative tab, add tokens, edit their rolls and press Next to advance the turn.</li>
         <li><b>Getting around.</b> Drag empty space to pan. Use the mouse wheel, the + and − keys or a two-finger pinch to zoom. Press F to fit the map.</li>
         <li><b>Install.</b> Opened from a web address, the app keeps its own files on this device and then opens without a connection. Chrome, Edge and Android offer "Install as an app" on the start screen. On an iPhone or iPad, use Share, then Add to Home Screen.</li>
+        <li><b>Session notes.</b> The start screen keeps a dated journal for the whole campaign. The Notes tab opens it from a table. Each table also has its own short notebook.</li>
         <li><b>Appearance.</b> The Appearance button on the start screen and in the Session tab picks a theme, custom colours, heading lettering, a campaign title and a banner image.</li>
         <li><b>Saving.</b> Every table saves on this device as you play. The start screen lists the saved tables, and Continue opens the latest one. Name a table in the Session tab.</li>
       </ul>
@@ -335,6 +348,26 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
     <div class="modal-actions">
       <button id="btnConfirmNo" class="btn">Cancel</button>
       <button id="btnConfirmYes" class="btn danger">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<div id="journalBack" class="modal-back" hidden>
+  <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="journalTitle">
+    <h2 id="journalTitle">Session notes</h2>
+    <div id="jListView" class="jview">
+      <p id="jHint" class="sub">One note per session, or as many as the campaign needs. They belong to the campaign, apart from any one table.</p>
+      <div id="jList" class="jlist"></div>
+      <div class="modal-actions"><button id="jNew" class="btn gold">New note</button><button id="jClose" class="btn">Close</button></div>
+    </div>
+    <div id="jEdit" class="jview" hidden>
+      <div class="jmeta">
+        <label class="field"><span>Title</span><input id="jTitle" type="text" maxlength="80" autocomplete="off"></label>
+        <label class="field"><span>Date</span><input id="jDate" type="date"></label>
+      </div>
+      <textarea id="jText" aria-label="Note text" placeholder="What happened, who the party met, what they owe, what comes next."></textarea>
+      <p class="sub"><span id="jCount"></span> <span id="jSaved"></span></p>
+      <div class="modal-actions"><button id="jDelete" class="btn danger">Delete note</button><button id="jBack" class="btn">All notes</button><button id="jDone" class="btn gold">Done</button></div>
     </div>
   </div>
 </div>
@@ -383,6 +416,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
 <script src="js/io.js"></script>
 <script src="js/store.js"></script>
 <script src="js/theme.js"></script>
+<script src="js/journal.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

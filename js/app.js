@@ -49,7 +49,7 @@
   let saveTimer = 0, saveWarned = false, saveChain = Promise.resolve(), tables = [], writing = 0;
   /* A table nobody has touched is not worth a place in the saved list. */
   const pristine = s => !s.tokens.length && !s.walls.length && !hasDesign(s) && !s.assets.length && !s.notes.length && s.map.id === 'dungeon' && !s.fog && !s.ended && s.cols === 22 && s.rows === 17 && s.name === DEFAULT_NAME;
-  const summary = s => ({ id: s.id, name: s.name, updated: Date.now(), tokens: s.tokens.length, cols: s.cols, rows: s.rows });
+  const summary = s => ({ id: s.id, name: s.name, updated: Date.now(), tokens: s.tokens.length, cols: s.cols, rows: s.rows, map: s.map.id });
   function save() { if (!S || DISPLAY) return; clearTimeout(saveTimer); saveTimer = setTimeout(saveNow, 200); }
   /* Writes run one after another, so an older copy never lands on top of a newer one. */
   function saveNow() {
@@ -329,7 +329,7 @@
     $('btnGotIt').focus();
   }
   function closeHelp() { $('helpDlg').hidden = true; $('modalBack').hidden = true; }
-  const modalOpen = () => !$('modalBack').hidden || B.theme.isOpen();
+  const modalOpen = () => !$('modalBack').hidden || B.theme.isOpen() || B.journal.isOpen();
 
   function log(text) {
     S.log.push({ t: Date.now(), text });
@@ -1938,7 +1938,10 @@
     $('continueRow').hidden = !s;
     if (s) $('continueInfo').textContent = 'Holds ' + plural(s.tokens || 0, 'token') + ' · ' + s.name;
     $('tableList').hidden = tables.length < 2;
-    $('tableRows').innerHTML = tables.map(t => '<div class="trow" data-id="' + U.esc(t.id) + '"><div class="tinfo"><b>' + U.esc(t.name || DEFAULT_NAME) + '</b><span>' +
+    $('dashStats').textContent = tables.length ? plural(tables.length, 'saved table') + '. Last played ' + new Date(s.updated || 0).toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + hhmm(s.updated || 0) + '.' : 'No saved tables yet.';
+    B.journal.render();
+    const thumb = t => typeof t.map === 'string' && B.maps.isBuiltIn(t.map) && t.map !== 'dungeon' ? '<img class="tthumb" alt="" src="' + B.maps.thumb(t.map) + '">' : '<span class="tthumb"></span>';
+    $('tableRows').innerHTML = tables.map(t => '<div class="trow" data-id="' + U.esc(t.id) + '">' + thumb(t) + '<div class="tinfo"><b>' + U.esc(t.name || DEFAULT_NAME) + '</b><span>' +
       (t.cols || 22) + ' × ' + (t.rows || 17) + ', ' + plural(t.tokens || 0, 'token') + ', saved ' + new Date(t.updated || 0).toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ' + hhmm(t.updated || 0) +
       '</span></div><button class="btn sm" data-open>Open</button><button class="btn danger sm" data-del>Delete</button></div>').join('');
     return s;
@@ -2181,7 +2184,7 @@
   async function serverReady() {
     const info = B.net.info;
     $('loginBox').hidden = true; lobbyActions.hidden = false;
-    B.theme.sync();
+    B.theme.sync(); B.journal.sync();
     $('storeNote').textContent = 'Tables are saved on the server at ' + location.host + '. Nothing is sent anywhere else.';
     await fetchGroups();
     await migrate(); await refreshLobby();
