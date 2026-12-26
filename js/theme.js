@@ -107,7 +107,7 @@
       const r = await B.net.api('settings');
       rev = r.rev; synced = true;
       if (r.settings) { P = merged(r.settings); keepLocal(); apply(); fill(); }
-      else if (JSON.stringify(P) !== JSON.stringify(clean(null))) mark(FIELDS, true); // a look chosen before the server existed moves to it
+      else if (JSON.stringify(P) !== JSON.stringify(clean(null))) mark(FIELDS, keepLocal()); // a look chosen before the server existed moves to it
       if (quiet !== true && unsent.size) push();
     } catch (e) { /* the look kept in this browser stays in use */ }
   }
