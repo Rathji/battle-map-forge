@@ -18,8 +18,10 @@
       if (!e || typeof e !== 'object' || typeof e.id !== 'string' || !ID.test(e.id) || seen.has(e.id)) continue;
       seen.add(e.id);
       const updated = Number.isFinite(e.updated) ? e.updated : 0;
-      out.push(e.deleted === true ? { id: e.id, deleted: true, updated } : {
-        id: e.id, updated, title: typeof e.title === 'string' ? e.title.slice(0, 80) : '',
+      /* `from` is the stamp of the version an edit or a removal started from. It tells a change built on this device's text from one made without seeing it. */
+      const from = Number.isFinite(e.from) ? e.from : 0;
+      out.push(e.deleted === true ? { id: e.id, deleted: true, updated, from } : {
+        id: e.id, updated, from, title: typeof e.title === 'string' ? e.title.slice(0, 80) : '',
         date: typeof e.date === 'string' && DATE.test(e.date) ? e.date : today(), text: typeof e.text === 'string' ? e.text.slice(0, MAX_TEXT) : ''
       });
     }
@@ -36,7 +38,7 @@
   const same = (a, b) => JSON.stringify(a.slice().sort((x, y) => x.id < y.id ? -1 : 1)) === JSON.stringify(b.slice().sort((x, y) => x.id < y.id ? -1 : 1));
 
   let J = (() => { try { return clean((JSON.parse(localStorage.getItem(KEY) || 'null') || {}).entries); } catch (e) { return []; } })();
-  let rev, synced = false, timer = 0, sending = null, cur = null, fromList = true, armed = 0, typed = false;
+  let rev, synced = false, timer = 0, sending = null, cur = null, fromList = true, armed = 0, typed = false, kept = false;
   /* A stamp later than this device's clock and later than every stamp seen, so an edit made after reading another device's copy always counts as newer, whatever that device's clock said. */
   const stamp = () => J.reduce((m, e) => Math.max(m, e.updated + 1), Date.now());
   /* Takes a merged journal. When another device or tab changed the note open here after the user typed in it, the user's version is kept as a note of its own. */
@@ -45,12 +47,16 @@
     J = next;
     const theirs = mine && J.find(x => x.id === cur);
     if (!mine || mine.deleted || !theirs || theirs.updated === mine.updated) return;
-    if (typed && (theirs.deleted || theirs.text !== mine.text || theirs.title !== mine.title)) {
-      J = clean([{ id: newId(), title: (mine.title + ' (this device)').slice(0, 80), date: mine.date, text: mine.text, updated: stamp() }].concat(J));
-      status('Another device changed this note. The version typed here is kept as a separate note.', true);
+    /* A change that started from this device's latest text replaces it. One that started from older text was made without seeing it. */
+    const unseen = typed && theirs.from < mine.updated && (theirs.deleted || theirs.text !== mine.text || theirs.title !== mine.title);
+    if (unseen) {
+      J = clean([{ id: newId(), title: (mine.title + ' (this device)').slice(0, 80), date: mine.date, text: mine.text, updated: stamp(), from: 0 }].concat(J));
+      kept = true; keepLocal(); clearTimeout(timer); timer = setTimeout(push, 700); // the copy exists only here until it is stored and sent
     }
     typed = false;
-    if (theirs.deleted) showList(); else fill(theirs);
+    const said = 'Another device changed this note. The version typed here is kept as a separate note.';
+    if (theirs.deleted) { showList(); if (unseen) { $('jHint').textContent = said; $('jHint').classList.add('err'); } }
+    else { fill(theirs); if (unseen) status(said, true); }
   }
   const live = () => J.filter(e => !e.deleted).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.updated - a.updated));
   const keepLocal = () => { try { localStorage.setItem(KEY, JSON.stringify({ entries: J })); return true; } catch (e) { return false; } };
@@ -66,7 +72,7 @@
           if (!synced) { const r = await B.net.api('journal'); rev = r.rev; adopt(merge(J, r.journal && r.journal.entries)); synced = true; keepLocal(); renderLists(); }
           const sent = JSON.stringify(J);
           rev = (await B.net.api('journal', { method: 'PUT', body: { base: rev, journal: { entries: J } } })).rev;
-          if (sent === JSON.stringify(J)) return status('Saved on the server.');
+          if (sent === JSON.stringify(J)) return kept ? undefined : status('Saved on the server.');
         } catch (e) {
           if (e.code !== 'conflict') return status('Not saved on the server yet: ' + e.message + (keepLocal() ? ' The notes stay in this browser.' : ' This browser has no room for them either, so keep this page open.'), true);
           synced = false;
@@ -135,21 +141,23 @@
   function close() { $('journalBack').hidden = true; cur = null; renderLists(); }
   function add() {
     if (live().length >= MAX_LIVE) { open(); $('jHint').textContent = 'The journal holds ' + MAX_LIVE + ' notes, which is its limit. Delete one to add another.'; $('jHint').classList.add('err'); return null; }
-    const e = { id: newId(), title: 'Session ' + (live().length + 1), date: today(), text: '', updated: stamp() };
+    const e = { id: newId(), title: 'Session ' + (live().length + 1), date: today(), text: '', updated: stamp(), from: 0 };
     J = clean([e].concat(J)); save(); edit(e.id, !$('jListView').hidden && isOpen());
     $('jTitle').focus(); $('jTitle').select();
     return e.id;
   }
   function change() {
     const e = J.find(x => x.id === cur); if (!e || e.deleted) return;
-    e.title = $('jTitle').value.slice(0, 80); e.text = $('jText').value.slice(0, MAX_TEXT); e.updated = stamp(); typed = true;
+    e.title = $('jTitle').value.slice(0, 80); e.text = $('jText').value.slice(0, MAX_TEXT);
+    if (!typed) e.from = e.updated; // this run of typing started from the version shown
+    e.updated = stamp(); typed = true; kept = false;
     if (DATE.test($('jDate').value)) e.date = $('jDate').value;
     count(); save();
   }
   function remove() {
     if (!armed) { armed = 1; $('jDelete').textContent = 'Press again to delete'; setTimeout(disarm, 3500); return; }
     const i = J.findIndex(x => x.id === cur); if (i < 0) return;
-    J[i] = { id: cur, deleted: true, updated: stamp() }; disarm(); save();
+    J[i] = { id: cur, deleted: true, updated: stamp(), from: J[i].updated }; disarm(); save();
     fromList ? showList() : close();
   }
 

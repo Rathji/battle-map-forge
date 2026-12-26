@@ -95,13 +95,22 @@ try {
   const far = await b.ev(`(()=>{const e=BMF.journal.all().find(x=>x.id==='ahead');return [e.updated>Date.now()+86000000, BMF.journal.merge([e],[{id:'ahead',title:'Far clock',date:'2026-03-03',text:'old',updated:${T0}}])[0].text]})()`);
   ok('an edit made after reading a far-ahead copy still counts as newer', far[0] && far[1] === 'edited here later', JSON.stringify(far));
   /* Another tab changes the note that is open and typed in here. */
-  await b.ev(`(()=>{const all=BMF.journal.all();const e=all.find(x=>x.id==='ahead');const theirs=[{id:'ahead',title:'Far clock',date:'2026-03-03',text:'changed in another tab',updated:e.updated+50}];window.dispatchEvent(new StorageEvent('storage',{key:'bmf.journal',newValue:JSON.stringify({entries:theirs})}))})()`); await b.sleep(150);
+  await b.ev(`(()=>{const all=BMF.journal.all();const e=all.find(x=>x.id==='ahead');const theirs=[{id:'ahead',title:'Far clock',date:'2026-03-03',text:'changed in another tab',updated:e.updated+50,from:e.updated-5}];window.dispatchEvent(new StorageEvent('storage',{key:'bmf.journal',newValue:JSON.stringify({entries:theirs})}))})()`); await b.sleep(150);
   ok('the editor shows the other tab\'s newer text', (await b.ev(`document.getElementById('jText').value`)) === 'changed in another tab');
   const kept = await b.ev(`BMF.journal.entries().map(n=>n.title+'='+n.text).sort()`);
   ok('the version typed here is kept as a separate note', kept.length === 2 && kept.includes('Far clock (this device)=edited here later') && kept.includes('Far clock=changed in another tab'), JSON.stringify(kept));
   ok('the editor says so', /kept as a separate note/.test(await text('#jSaved')));
+  ok('the kept copy is stored in this browser at once', (await stored()).some(n => n.title === 'Far clock (this device)'));
+  /* A change that started from the text typed here replaces it with no extra copy. */
+  await setVal('jText', 'typed here again'); await b.sleep(100);
+  await b.ev(`(()=>{const e=BMF.journal.all().find(x=>x.id==='ahead');window.dispatchEvent(new StorageEvent('storage',{key:'bmf.journal',newValue:JSON.stringify({entries:[{id:'ahead',title:'Far clock',date:'2026-03-03',text:'typed here again, and more there',updated:e.updated+50,from:e.updated}]})}))})()`); await b.sleep(150);
+  ok('a change built on the text typed here makes no extra copy', (await b.ev(`BMF.journal.entries().length`)) === 2 && (await b.ev(`document.getElementById('jText').value`)) === 'typed here again, and more there');
+  await setVal('jText', 'typed a third time'); await b.sleep(100);
+  await b.ev(`(()=>{const e=BMF.journal.all().find(x=>x.id==='ahead');window.dispatchEvent(new StorageEvent('storage',{key:'bmf.journal',newValue:JSON.stringify({entries:[{id:'ahead',deleted:true,updated:e.updated+50,from:e.updated-1}]})}))})()`); await b.sleep(150);
+  ok('a note removed elsewhere without seeing the text typed here keeps that text', !(await hidden('jListView')) && /kept as a separate note/.test(await text('#jHint')) && (await b.ev(`BMF.journal.entries().some(n=>n.text==='typed a third time')`)) && !(await b.ev(`BMF.journal.entries().some(n=>n.id==='ahead')`)));
+  await b.ev(`(()=>{BMF.journal.add();document.getElementById('jText').value='x';document.getElementById('jText').dispatchEvent(new Event('input'));const e=BMF.journal.entries().find(n=>n.text==='x');window.__id=e.id;})()`); await b.sleep(100);
   await setVal('jText', 'typed after the merge'); await b.sleep(100);
-  ok('typing after the merge edits the merged note', (await b.ev(`BMF.journal.entries().find(n=>n.id==='ahead').text`)) === 'typed after the merge' && (await b.ev(`BMF.journal.entries().length`)) === 2);
+  ok('typing after the merge edits the open note', (await b.ev(`BMF.journal.entries().find(n=>n.id===window.__id).text`)) === 'typed after the merge');
   await click('#jDone'); await b.sleep(100);
   /* The note limit is said out loud, and nothing is dropped. */
   await b.ev(`localStorage.setItem('bmf.journal', JSON.stringify({entries:Array.from({length:300},(_,i)=>({id:'n'+i,title:'N'+i,date:'2026-01-01',text:'',updated:i+1}))}))`);
