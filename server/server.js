@@ -13,7 +13,7 @@ const ID = /^[A-Za-z0-9_-]{1,40}$/;
 const LOOPBACK = ['127.0.0.1', '::1', 'localhost'];
 
 function options(argv, env) {
-  const o = { host: env.BMF_HOST || '127.0.0.1', port: Number(env.BMF_PORT) || 8777, data: env.BMF_DATA || path.join(ROOT, 'data'), password: env.BMF_PASSWORD || '', open: false,
+  const o = { host: env.BMF_HOST || '127.0.0.1', port: Number(env.BMF_PORT) || 8777, data: env.BMF_DATA || path.join(ROOT, 'data'), password: env.BMF_PASSWORD || '', open: false, publicUrl: env.BMF_PUBLIC_URL || '',
     allow: (env.BMF_ALLOW_HOST || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -21,12 +21,20 @@ function options(argv, env) {
     else if (a === '--port') o.port = Number(argv[++i]);
     else if (a === '--data') o.data = argv[++i];
     else if (a === '--no-password') o.open = true;
+    else if (a === '--public-url') o.publicUrl = String(argv[++i] || '');
     else if (a === '--allow-host') o.allow.push(String(argv[++i] || '').toLowerCase());
     else throw new Error('unknown option ' + a);
   }
   if (!Number.isInteger(o.port) || o.port < 0 || o.port > 65535) throw new Error('--port needs a number from 0 to 65535');
   if (!o.host) throw new Error('--host needs an address');
   if (o.allow.some(h => !/^[a-z0-9.-]{1,253}$/.test(h))) throw new Error('--allow-host needs a plain host name, such as map.example.org');
+  if (o.publicUrl) {
+    /* The address other devices use, when the server cannot see it: inside a container, behind a tunnel or on a remapped port. */
+    let u = null;
+    try { u = new URL(o.publicUrl); } catch (e) { /* refused below */ }
+    if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error('--public-url needs an address such as http://192.168.1.20:8777/');
+    o.publicUrl = u.origin + u.pathname.replace(/\/*$/, '/');
+  }
   o.data = path.resolve(o.data);
   return o;
 }
@@ -97,7 +105,7 @@ async function create(o) {
     const parts = url.pathname.split('/').slice(2), m = req.method, ip = req.socket.remoteAddress || '';
     if (parts[0] === 'info' && m === 'GET') {
       const ok = authed(req);
-      return send(res, 200, Object.assign({ app: 'bmf', api: 1, password: !!o.password, authed: ok }, ok ? { displayKey, local, proxy: o.allow.length > 0, addresses: lanAddresses(), port: server.address().port } : {}));
+      return send(res, 200, Object.assign({ app: 'bmf', api: 1, password: !!o.password, authed: ok }, ok ? { displayKey, local, proxy: o.allow.length > 0, publicUrl: o.publicUrl || '', addresses: lanAddresses(), port: server.address().port } : {}));
     }
     if (parts[0] === 'login' && m === 'POST') {
       if (blocked(ip)) return send(res, 429, { error: 'Too many wrong passwords. Wait 5 minutes.' });
@@ -223,6 +231,7 @@ if (require.main === module) {
     const s = await create(o), port = await s.listen();
     const local = LOOPBACK.indexOf(o.host) >= 0;
     console.log('Battle-Map-Forge is at http://' + (local ? 'localhost' : o.host === '0.0.0.0' ? 'this-computer' : o.host) + ':' + port + '/');
+    if (o.publicUrl) console.log('Other devices use ' + o.publicUrl);
     console.log('Tables are kept in ' + o.data);
     console.log(local ? 'Only this computer can connect. See docs/server.md to open it to other devices.' : o.password ? 'Other devices need the password.' : 'No password is set. Anyone who can reach this address can read and change the tables.');
   })().catch(e => { console.error(e.message); process.exit(1); });
