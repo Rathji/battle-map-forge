@@ -186,8 +186,8 @@ try {
   const swState = await b.ev(`navigator.serviceWorker.ready.then(r=>r.active.state)`);
   ok('service worker is active', swState === 'activated' || swState === 'activating', swState);
   await b.sleep(800);
-  const cached = await b.ev(`caches.open('bmf-v1').then(c=>c.keys()).then(k=>k.map(r=>new URL(r.url).pathname))`);
-  ok('every app file is stored for offline use', ['/', '/index.html', '/css/style.css', '/js/app.js', '/js/store.js', '/js/kit.js', '/js/io.js', '/js/maps.js', '/js/data.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'].every(f => cached.includes(f)), JSON.stringify(cached));
+  const cached = await b.ev(`caches.open('bmf-v2').then(c=>c.keys()).then(k=>k.map(r=>new URL(r.url).pathname))`);
+  ok('every app file is stored for offline use', ['/', '/index.html', '/css/style.css', '/js/app.js', '/js/theme.js', '/js/store.js', '/js/kit.js', '/js/io.js', '/js/maps.js', '/js/data.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'].every(f => cached.includes(f)), JSON.stringify(cached));
   // leave a table with content, then go offline
   await place('well', 6.5, 6.5); await b.sleep(400);
   await b.send('Network.enable'); await b.send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });

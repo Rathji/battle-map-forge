@@ -1,6 +1,6 @@
 # Next steps
 
-Updated 2026-12-25.
+Updated 2026-12-26.
 
 1. Add a per-token switch that hides a token and its sight from the player display. Today fog on the display uses every token's sight, so a monster reveals its surroundings.
 2. Add token light radius and darkvision, freehand drawing and condition markers.
@@ -13,3 +13,7 @@ Updated 2026-12-25.
 Done on 2026-12-25: the optional server (`server/server.js`, `docs/server.md`).
 
 Done on 2026-12-25: GitHub Pages is on at https://rathji.github.io/battle-map-forge/ and the browser checks moved into `tests/`.
+7. Interface upgrade, in four batches chosen by the owner on 2026-12-26. Batch 1 (themes, colours, campaign title, banner) is built. Still to build:
+   - Batch 2: a dungeon master dashboard in place of the start screen, and session notes.
+   - Batch 3: custom images for player and monster tokens, stat blocks, and a built-in monster library from SRD 5.1 and SRD 5.2 (CC BY 4.0, with the credit line) with a switch between them. An import reads the owner's own stat blocks into the server's data folder. Rulebook text and the Foundry token art never enter this repository.
+   - Batch 4: a media library with party photos and video, and scene and boss images. Images work in both storage modes. Video needs the server. Limits: 500 MB per file and 20 GB in total, both server options. A scene image shows on the player display as a full-screen reveal over the map until the dungeon master hides it.

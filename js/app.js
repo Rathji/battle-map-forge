@@ -329,7 +329,7 @@
     $('btnGotIt').focus();
   }
   function closeHelp() { $('helpDlg').hidden = true; $('modalBack').hidden = true; }
-  const modalOpen = () => !$('modalBack').hidden;
+  const modalOpen = () => !$('modalBack').hidden || B.theme.isOpen();
 
   function log(text) {
     S.log.push({ t: Date.now(), text });
@@ -2181,6 +2181,7 @@
   async function serverReady() {
     const info = B.net.info;
     $('loginBox').hidden = true; lobbyActions.hidden = false;
+    B.theme.sync();
     $('storeNote').textContent = 'Tables are saved on the server at ' + location.host + '. Nothing is sent anywhere else.';
     await fetchGroups();
     await migrate(); await refreshLobby();

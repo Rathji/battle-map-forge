@@ -180,6 +180,23 @@ async function create(o) {
         });
       }
     }
+    if (parts[0] === 'settings' && parts.length === 1) {
+      /* Appearance: theme colours, the campaign title and the banner image. One object for the whole server. */
+      const file = path.join(o.data, 'settings.json');
+      const read = async () => { const text = await fsp.readFile(file, 'utf8').catch(e => { if (e.code === 'ENOENT') return 'null'; throw e; }); return { text, rev: sha(text).toString('hex').slice(0, 16) }; };
+      if (m === 'GET') { const s = await read(); return send(res, 200, { rev: s.rev, settings: JSON.parse(s.text) }); }
+      if (m === 'PUT') {
+        const body = await readBody(req, MAX_GROUP_BODY);
+        if (!body || !body.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)) return send(res, 400, { error: 'send a settings object' });
+        return queue(async () => {
+          const s = await read();
+          if (s.rev !== body.base) return send(res, 409, { error: 'settings changed on another device', rev: s.rev });
+          const text = JSON.stringify(body.settings);
+          await writeFile(file, text);
+          send(res, 200, { rev: sha(text).toString('hex').slice(0, 16) });
+        });
+      }
+    }
     if (parts[0] === 'display' && parts.length === 1 && m === 'PUT') {
       const msg = await readBody(req, MAX_BODY);
       const table = msg && typeof msg.table === 'string' ? msg.table : '';
