@@ -11,6 +11,9 @@ const MAX_BODY = 64 * 1024 * 1024, MAX_GROUP_BODY = 8 * 1024 * 1024, MAX_TABLES 
 const LOGIN_TRIES = 10, LOGIN_WINDOW = 5 * 60 * 1000;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 const LOOPBACK = ['127.0.0.1', '::1', 'localhost'];
+const plain = v => !!v && typeof v === 'object' && !Array.isArray(v);
+/* Whole-server documents and the shape each must have. */
+const DOCS = { settings: plain, journal: v => plain(v) && Array.isArray(v.entries) && v.entries.length <= 400 && v.entries.every(plain) };
 
 function options(argv, env) {
   const o = { host: env.BMF_HOST || '127.0.0.1', port: Number(env.BMF_PORT) || 8777, data: env.BMF_DATA || path.join(ROOT, 'data'), password: env.BMF_PASSWORD || '', open: false, publicUrl: env.BMF_PUBLIC_URL || '',
@@ -150,7 +153,7 @@ async function create(o) {
           if (!old && index.size >= MAX_TABLES) return send(res, 507, { error: 'the server holds ' + MAX_TABLES + ' tables, which is its limit' });
           const src = body.meta || {};
           const meta = { id, name: String(src.name || 'Untitled table').slice(0, 80), updated: int(src.updated, 0, 8.64e15, Date.now()), tokens: int(src.tokens, 0, 100000, 0),
-            cols: int(src.cols, 1, 1000, 22), rows: int(src.rows, 1, 1000, 17), rev: (old ? old.rev : 0) + 1 };
+            cols: int(src.cols, 1, 1000, 22), rows: int(src.rows, 1, 1000, 17), map: typeof src.map === 'string' && /^[a-z0-9_-]{1,20}$/.test(src.map) ? src.map : '', rev: (old ? old.rev : 0) + 1 };
           await writeFile(file, JSON.stringify({ meta, data: body.data }));
           index.set(id, meta);
           send(res, 200, { rev: meta.rev });
@@ -180,18 +183,18 @@ async function create(o) {
         });
       }
     }
-    if (parts[0] === 'settings' && parts.length === 1) {
-      /* Appearance: theme colours, the campaign title and the banner image. One object for the whole server. */
-      const file = path.join(o.data, 'settings.json');
+    if (parts.length === 1 && Object.prototype.hasOwnProperty.call(DOCS, parts[0])) {
+      /* One object each for the whole server: the appearance, and the session notes. A save names the revision it started from. */
+      const name = parts[0], file = path.join(o.data, name + '.json');
       const read = async () => { const text = await fsp.readFile(file, 'utf8').catch(e => { if (e.code === 'ENOENT') return 'null'; throw e; }); return { text, rev: sha(text).toString('hex').slice(0, 16) }; };
-      if (m === 'GET') { const s = await read(); return send(res, 200, { rev: s.rev, settings: JSON.parse(s.text) }); }
+      if (m === 'GET') { const s = await read(); return send(res, 200, { rev: s.rev, [name]: JSON.parse(s.text) }); }
       if (m === 'PUT') {
         const body = await readBody(req, MAX_GROUP_BODY);
-        if (!body || !body.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)) return send(res, 400, { error: 'send a settings object' });
+        if (!body || !DOCS[name](body[name])) return send(res, 400, { error: 'send a ' + name + ' object' });
         return queue(async () => {
           const s = await read();
-          if (s.rev !== body.base) return send(res, 409, { error: 'settings changed on another device', rev: s.rev });
-          const text = JSON.stringify(body.settings);
+          if (s.rev !== body.base) return send(res, 409, { error: name + ' changed on another device', rev: s.rev });
+          const text = JSON.stringify(body[name]);
           await writeFile(file, text);
           send(res, 200, { rev: sha(text).toString('hex').slice(0, 16) });
         });

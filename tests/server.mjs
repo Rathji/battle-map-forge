@@ -80,6 +80,19 @@ try {
   ok('settings save from the current revision', r.status === 200 && (await call(open.url, 'api/settings')).body.settings.title === 'Camp');
   ok('settings save from an older revision is refused', (await call(open.url, 'api/settings', { method: 'PUT', body: { base: s.rev, settings: { title: 'Late' } } })).status === 409);
   ok('settings must be an object', (await call(open.url, 'api/settings', { method: 'PUT', body: { base: r.body.rev, settings: [1] } })).status === 400);
+  let j = (await call(open.url, 'api/journal')).body;
+  ok('journal starts empty', j.journal === null && typeof j.rev === 'string', j);
+  r = await call(open.url, 'api/journal', { method: 'PUT', body: { base: j.rev, journal: { entries: [{ id: 'n1', title: 'Night one', date: '2026-01-01', text: 'x', updated: 1 }] } } });
+  ok('journal saves from the current revision', r.status === 200 && (await call(open.url, 'api/journal')).body.journal.entries[0].title === 'Night one');
+  ok('journal save from an older revision is refused', (await call(open.url, 'api/journal', { method: 'PUT', body: { base: j.rev, journal: { entries: [] } } })).status === 409);
+  ok('journal must hold a list of notes', (await call(open.url, 'api/journal', { method: 'PUT', body: { base: r.body.rev, journal: { entries: 'x' } } })).status === 400 && (await call(open.url, 'api/journal', { method: 'PUT', body: { base: r.body.rev, journal: { entries: [1] } } })).status === 400);
+  ok('an unknown document name is not found', (await call(open.url, 'api/constructor')).status === 404 && (await call(open.url, 'api/secret')).status === 404);
+  r = await call(open.url, 'api/tables/tabm', { method: 'PUT', body: { meta: { id: 'tabm', name: 'Mapped', map: 'meadow' }, data: { id: 'tabm' } } });
+  const metas = (await call(open.url, 'api/tables')).body;
+  ok('a table summary keeps its map name', metas.find(t => t.id === 'tabm').map === 'meadow');
+  await call(open.url, 'api/tables/tabn', { method: 'PUT', body: { meta: { id: 'tabn', name: 'Odd', map: '../x<script>' }, data: { id: 'tabn' } } });
+  ok('an odd map name is dropped', (await call(open.url, 'api/tables')).body.find(t => t.id === 'tabn').map === '');
+  for (const id of ['tabm', 'tabn']) await call(open.url, 'api/tables/' + id + '?force=1', { method: 'DELETE' });
   ok('groups must be a list', (await call(open.url, 'api/groups', { method: 'PUT', body: { base: r.body.rev, groups: { a: 1 } } })).status === 400);
   ok('delete from an older revision is refused', (await call(open.url, 'api/tables/tab1?base=1', { method: 'DELETE' })).status === 409 && (await call(open.url, 'api/tables')).body.length === 2);
   ok('delete with no revision is refused', (await call(open.url, 'api/tables/tab1', { method: 'DELETE' })).status === 409);
@@ -210,12 +223,25 @@ try {
   ok('a save from an older revision keeps both changes', st.accent === '#6fc3df' && st.title === 'Frost Camp', JSON.stringify([st.accent, st.title]));
   await a.ev(`document.getElementById('btnContinue').click()`); await a.sleep(900);
 
+  /* Session notes written on one device reach the server and the next device. */
+  ok('journal needs the password', (await call(site.url, 'api/journal')).status === 401);
+  await a.ev(`(()=>{BMF.journal.add();document.getElementById('jTitle').value='Camp at the ford';document.getElementById('jText').value='Wolves at dusk.';document.getElementById('jText').dispatchEvent(new Event('input'));document.getElementById('jDone').click()})()`); await a.sleep(1300);
+  let notes = (await call(site.url, 'api/journal', { token })).body;
+  ok('a session note reaches the server', notes.journal.entries.length === 1 && notes.journal.entries[0].title === 'Camp at the ford');
+  /* Another device adds a note from the same revision; this device then edits its own. Both must survive. */
+  await call(site.url, 'api/journal', { method: 'PUT', token, body: { base: notes.rev, journal: { entries: notes.journal.entries.concat([{ id: 'other1', title: 'From the tablet', date: '2026-02-02', text: 'Hi', updated: Date.now() }]) } } });
+  await a.ev(`(()=>{document.querySelector('#jList .jrow, #dashNotes .jrow');BMF.journal.open();document.querySelector('#jList .jrow').click();document.getElementById('jText').value='Wolves at dusk. Two fled.';document.getElementById('jText').dispatchEvent(new Event('input'));document.getElementById('jDone').click()})()`); await a.sleep(1600);
+  notes = (await call(site.url, 'api/journal', { token })).body.journal.entries;
+  ok('a note save from an older revision keeps both devices\' notes', notes.length === 2 && notes.some(n => n.title === 'From the tablet') && notes.some(n => /Two fled/.test(n.text)), JSON.stringify(notes.map(n => n.title)));
+  ok('the other device\'s note shows here', (await a.ev(`BMF.journal.entries().length`)) === 2);
+
   /* A second device opens the same table. */
   const b = await launch(9341); browsers.push(b);
   await b.goto(site.url); await b.sleep(600);
   await b.ev(`(()=>{document.getElementById('loginPass').value=${JSON.stringify(secret)};document.getElementById('loginBox').requestSubmit();})()`); await b.sleep(900);
   await b.ev(`document.getElementById('btnGotIt').click()`);
   ok('second device takes the appearance from the server', (await b.ev(`getComputedStyle(document.documentElement).getPropertyValue('--gold').trim()`)) === '#6fc3df' && (await b.ev(`document.getElementById('lobbyTitle').textContent`)) === 'Frost Camp');
+  ok('second device takes the session notes from the server', (await b.ev(`BMF.journal.entries().length`)) === 2 && (await b.ev(`document.querySelectorAll('#dashNotes .jrow').length`)) === 2);
   ok('second device lists the table', /Shared/.test(await b.ev(`document.getElementById('continueInfo').textContent`)), await b.ev(`document.getElementById('continueInfo').textContent`));
   await b.ev(`document.getElementById('btnContinue').click()`); await b.sleep(900);
   ok('second device opens it', (await b.ev(`BMF.debug.state().id`)) === id && (await b.ev(`BMF.debug.state().tokens.length`)) === 6);

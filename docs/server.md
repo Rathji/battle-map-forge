@@ -62,6 +62,7 @@ The display shows what players may see: the map, fog and tokens. Hit points, not
 - `data/tables/<id>.json` holds one saved table each.
 - `data/groups.json` holds the saved object groups.
 - `data/settings.json` holds the appearance: theme colours, the campaign title and the banner image.
+- `data/journal.json` holds the session notes.
 - `data/secret` holds a random value. Sign-in tokens and the display key come from it. Delete it to end every sign-in and change the display key.
 
 Back up the `data` folder to back up everything.
