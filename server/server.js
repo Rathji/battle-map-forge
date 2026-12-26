@@ -21,7 +21,7 @@ function options(argv, env) {
     else if (a === '--port') o.port = Number(argv[++i]);
     else if (a === '--data') o.data = argv[++i];
     else if (a === '--no-password') o.open = true;
-    else if (a === '--public-url') o.publicUrl = String(argv[++i] || '');
+    else if (a === '--public-url') { o.publicUrl = String(argv[++i] || ''); if (!o.publicUrl) throw new Error('--public-url needs an address such as http://192.168.1.20:8777/'); }
     else if (a === '--allow-host') o.allow.push(String(argv[++i] || '').toLowerCase());
     else throw new Error('unknown option ' + a);
   }
@@ -33,7 +33,10 @@ function options(argv, env) {
     let u = null;
     try { u = new URL(o.publicUrl); } catch (e) { /* refused below */ }
     if (!u || !/^https?:$/.test(u.protocol) || u.username || u.password || u.search || u.hash) throw new Error('--public-url needs an address such as http://192.168.1.20:8777/');
-    o.publicUrl = u.origin + u.pathname.replace(/\/*$/, '/');
+    o.publicUrl = u.origin + u.pathname.replace(/index\.html$/, '').replace(/\/*$/, '/');
+    /* A server that listens only on this computer must answer to that name too, and the password rule for extra host names then applies. */
+    const name = u.hostname.replace(/^\[|\]$/g, '');
+    if (LOOPBACK.indexOf(name) < 0 && o.allow.indexOf(name) < 0) o.allow.push(name);
   }
   o.data = path.resolve(o.data);
   return o;
@@ -47,7 +50,7 @@ async function create(o) {
   const local = LOOPBACK.indexOf(o.host) >= 0;
   if (!local && !o.password && !o.open) throw new Error('Refusing to listen on ' + o.host + ' with no password. Set BMF_PASSWORD, or pass --no-password on a network you trust.');
   /* An extra host name means a proxy passes other machines through, so the same rule applies. */
-  if (o.allow.length && !o.password && !o.open) throw new Error('Refusing --allow-host with no password. Set BMF_PASSWORD, or pass --no-password on a network you trust.');
+  if (o.allow.length && !o.password && !o.open) throw new Error('Refusing --allow-host or --public-url with no password. Set BMF_PASSWORD, or pass --no-password on a network you trust.');
   const tablesDir = path.join(o.data, 'tables');
   await fsp.mkdir(tablesDir, { recursive: true });
 
