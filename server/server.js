@@ -118,8 +118,8 @@ async function create(o) {
     if (!ID.test(f) || media.some(x => x.id === f)) continue;
     const st = await fsp.stat(full).catch(() => null);
     if (!st || !st.isFile()) continue;
-    const fh = await fsp.open(full, 'r'), b = Buffer.alloc(12);
-    try { await fh.read(b, 0, 12, 0); } finally { await fh.close(); }
+    const b = Buffer.alloc(12);
+    try { const fh = await fsp.open(full, 'r'); try { await fh.read(b, 0, 12, 0); } finally { await fh.close(); } } catch (e) { strayBytes += st.size; continue; } // a file that cannot be opened still takes room
     const hex = b.toString('hex'), tag = b.toString('latin1');
     const type = hex.startsWith('89504e470d0a1a0a') ? 'image/png' : hex.startsWith('ffd8ff') ? 'image/jpeg' : tag.startsWith('GIF8') ? 'image/gif' : tag.startsWith('RIFF') && tag.slice(8) === 'WEBP' ? 'image/webp' : tag.slice(4, 8) === 'ftyp' ? 'video/mp4' : hex.startsWith('1a45dfa3') ? 'video/webm' : '';
     if (type && st.size && media.length < MAX_MEDIA) media.push({ id: f, type, size: st.size, added: Math.round(st.mtimeMs), thumb: '', name: 'Recovered file', album: 'party', caption: '' });
@@ -320,7 +320,7 @@ async function create(o) {
       }
       if (m === 'DELETE') return queue(async () => {
         if (uploads.has(id)) await dropUpload(id);
-        if (media.some(x => x.id === id)) { media = media.filter(x => x.id !== id); await saveMedia(); await fsp.rm(path.join(mediaDir, id), { force: true }); }
+        if (media.some(x => x.id === id)) { media = media.filter(x => x.id !== id); await fsp.rm(path.join(mediaDir, id), { force: true }); await saveMedia(); } // the file goes first, so a stop in between cannot bring it back as a recovered file
         if (display && display.reveal && display.reveal.id === id) { display.reveal = null; broadcast({ bmf: 'state', table: display.table, S: display.S, measure: display.measure, reveal: null }); } // a deleted picture leaves the players' screen
         send(res, 200, { ok: true });
       });

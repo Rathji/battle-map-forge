@@ -1608,7 +1608,7 @@
   }
   /* What the monster library and the token sheet may do to the open table. */
   B.table = {
-    active: () => active && !!S && !DISPLAY, canEdit, toast, addTokens, update: updateToken, redisplay: () => queueDisplay(),
+    active: () => active && !!S && !DISPLAY, canEdit, toast, addTokens, update: updateToken, redisplay: () => queueDisplay(), resendReveal: () => { if (netSent) netSent.reveal = undefined; queueDisplay(); },
     token: id => { const t = tok(id); return t ? Object.assign({}, t) : null; },
     selected: () => { const t = tok(ui.sel); return t ? Object.assign({}, t) : null; },
     rules: () => S.rules,

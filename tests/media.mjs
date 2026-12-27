@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 
@@ -93,11 +94,18 @@ try {
   ok('room held by an open upload counts', first.status === 200 && (await call(roomy.url, 'api/media', { method: 'POST', body: { name: 'B', type: 'video/mp4', size: 700 * 1048576 } })).status === 413);
   /* Deleting an upload while a piece is arriving: the piece must not bring the file back. */
   const racer = (await call(roomy.url, 'api/media', { method: 'POST', body: { name: 'Racer', type: 'image/png', size: PNG.length } })).body.id;
-  const [piece, del] = await Promise.all([call(roomy.url, 'api/media/' + racer + '/data?offset=0', { method: 'PUT', raw: PNG }), call(roomy.url, 'api/media/' + racer, { method: 'DELETE' })]);
+  /* Half of the piece is sent, the delete runs, then the rest arrives. */
+  const u = new URL(roomy.url + 'api/media/' + racer + '/data?offset=0');
+  const piece = await new Promise((res, rej) => {
+    const q = http.request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method: 'PUT', headers: { 'content-type': 'application/octet-stream', 'content-length': PNG.length } }, a => { a.resume(); a.on('end', () => res({ status: a.statusCode })); });
+    q.on('error', rej);
+    q.write(PNG.subarray(0, 20), async () => { await new Promise(r => setTimeout(r, 150)); await call(roomy.url, 'api/media/' + racer, { method: 'DELETE' }); q.end(PNG.subarray(20)); });
+  });
+  const del = { status: 200 };
   await new Promise(res => setTimeout(res, 200));
   const left = readdirSync(join(roomy.data, 'media')).filter(f => f.startsWith(racer));
   const listed = (await call(roomy.url, 'api/media')).body.items.some(x => x.id === racer);
-  ok('a piece that crosses a delete leaves nothing half made', del.status === 200 && ((piece.status === 404 && !listed && left.length === 0) || (piece.status === 200 && !listed && left.length === 0)), [piece.status, listed, left]);
+  ok('a piece that crosses a delete leaves nothing half made', del.status === 200 && piece.status === 404 && !listed && left.length === 0, [piece.status, listed, left]);
   /* A damaged list: finished files are listed again from their content, and a copy of the list is kept. */
   const hurt = await serve();
   const hid = (await call(hurt.url, 'api/media', { method: 'POST', body: { name: 'Keeper', type: 'image/png', size: PNG.length } })).body.id;
