@@ -1,6 +1,6 @@
 /* Battle-Map-Forge: keeps the app's own files on this device so it opens without a connection. */
-const CACHE = 'bmf-v4';
-const FILES = ['./', 'index.html', 'css/style.css', 'js/data.js', 'js/maps.js', 'js/kit.js', 'js/io.js', 'js/store.js', 'js/theme.js', 'js/journal.js', 'js/monsters.js', 'js/srd51.js', 'js/srd52.js', 'js/app.js',
+const CACHE = 'bmf-v5';
+const FILES = ['./', 'index.html', 'css/style.css', 'js/data.js', 'js/maps.js', 'js/kit.js', 'js/io.js', 'js/store.js', 'js/theme.js', 'js/journal.js', 'js/monsters.js', 'js/srd51.js', 'js/srd52.js', 'js/media.js', 'js/app.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -13,7 +13,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin || url.href.indexOf(self.registration.scope) !== 0) return;
-  if (url.href.indexOf(self.registration.scope + 'api/') === 0) return; // saved tables and the display feed always come from the server
+  if (url.href.indexOf(self.registration.scope + 'api/') === 0 || url.href.indexOf(self.registration.scope + 'media/') === 0) return; // saved tables, the display feed and library files always come from the server
   const key = url.origin + url.pathname; // the player display adds ?display=1 to the same page
   e.respondWith(caches.open(CACHE).then(async cache => {
     const stored = await cache.match(key);

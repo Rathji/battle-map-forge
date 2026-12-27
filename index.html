@@ -53,6 +53,11 @@
       </div>
       <button id="btnUpload" class="btn ghost" hidden></button>
       <button id="btnInstall" class="btn ghost" hidden>Install as an app</button>
+      <div class="panel">
+        <div class="panel-head"><span class="lib-title">Party album</span><button id="btnAlbum" class="btn sm">Open</button></div>
+        <div id="dashAlbum" class="mgrid small"></div>
+      </div>
+      <button id="btnMedia" class="btn ghost">Media library</button>
       <button id="btnMonsters" class="btn ghost">Monsters and stat blocks</button>
       <button id="btnTheme" class="btn ghost">Appearance</button>
       <button id="btnHow" class="btn ghost">How it works</button>
@@ -119,6 +124,8 @@
         </div>
         <button id="btnExitFull" class="btn exitfull" hidden>Exit full screen</button>
         <div id="displayHint" class="display-hint" hidden></div>
+        <div id="reveal" class="reveal" hidden><img id="revealImg" alt=""><video id="revealVid" muted playsinline loop hidden></video><div id="revealCap" class="reveal-cap" hidden></div></div>
+        <div id="revealChip" class="reveal-chip" hidden><span id="revealChipText"></span><button id="revealChipHide" class="btn sm">Hide from players</button></div>
         <div id="toasts" class="toasts" aria-live="polite"></div>
       </div>
 
@@ -172,6 +179,8 @@
         </label>
         <p class="sub">The name is kept for future sessions.</p>
         <button id="btnTheme2" class="btn">Appearance</button>
+        <button id="btnMedia2" class="btn">Media library</button>
+        <p class="sub">The media library shows a scene picture, a boss portrait or a party photo to the players, over the map, until you hide it.</p>
         <label class="switch"><input id="fogToggle" type="checkbox"><span class="track"></span><span>Enforce fog of war</span></label>
         <p class="sub">With fog on, Player View darkens every cell that no token can see. Walls, closed doors and tokens block sight. Objects marked in the Build tab block it too.</p>
         <div class="stack">
@@ -342,6 +351,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
         <li><b>Session notes.</b> The start screen keeps a dated journal for the whole campaign. The Notes tab opens it from a table. Each table also has its own short notebook.</li>
         <li><b>Monsters.</b> The monster library lists the SRD monsters for the 2014 or the 2024 rules, chosen per table. Add to map places a monster with its hit points, size and stat block. Import reads your own stat blocks from text or JSON, and they stay private.</li>
         <li><b>Token sheet.</b> A double press on a token, or the sheet button beside the map, opens its sheet. The sheet changes the name, hit points, vision, colour, size and picture, and links a stat block. Players never see hit points or stat blocks.</li>
+        <li><b>Media library.</b> The library keeps party photos, scene pictures and boss portraits in three albums. Show to players fades one in over the map on the player display, with its caption, until you hide it. Video and large libraries need the Battle-Map-Forge server, and video plays without sound.</li>
         <li><b>Appearance.</b> The Appearance button on the start screen and in the Session tab picks a theme, custom colours, heading lettering, a campaign title and a banner image.</li>
         <li><b>Saving.</b> Every table saves on this device as you play. The start screen lists the saved tables, and Continue opens the latest one. Name a table in the Session tab.</li>
       </ul>
@@ -504,6 +514,41 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
   <input id="monFile" type="file" accept="image/*" hidden>
 </div>
 
+<div id="mediaBack" class="modal-back" hidden>
+  <div id="mediaDlg" class="modal wide" role="dialog" aria-modal="true" aria-labelledby="mdTitle">
+    <div id="mdV_list" class="jview">
+      <h2 id="mdTitle">Media library</h2>
+      <div id="mdAlbums" class="seg mtabs" role="group" aria-label="Album">
+        <button data-album="all" aria-pressed="true">All</button><button data-album="party" aria-pressed="false">Party</button><button data-album="scene" aria-pressed="false">Scenes</button><button data-album="boss" aria-pressed="false">Bosses</button>
+      </div>
+      <div id="mdGrid" class="mgrid"></div>
+      <p id="mdUsage" class="sub"></p>
+      <div class="modal-actions">
+        <button id="mdAdd" class="btn">Add files</button>
+        <button id="mdClose" class="btn gold">Close</button>
+      </div>
+      <input id="mdFile" type="file" multiple hidden>
+    </div>
+    <div id="mdV_item" class="jview" hidden>
+      <div class="mview"><img id="mdImg" alt=""><video id="mdVid" controls muted playsinline hidden></video></div>
+      <div class="mon-fields mfields">
+        <label class="field"><span>Name</span><input id="mdName" type="text" maxlength="80" autocomplete="off"></label>
+        <label class="field"><span>Album</span><select id="mdAlbum"><option value="party">Party</option><option value="scene">Scenes</option><option value="boss">Bosses</option></select></label>
+        <label class="field wide"><span>Caption the players see</span><input id="mdCaption" type="text" maxlength="200" autocomplete="off"></label>
+      </div>
+      <p id="mdInfo" class="sub"></p>
+      <p id="mdNoTable" class="sub" hidden>Open a table to show this to the players.</p>
+      <div class="modal-actions">
+        <button id="mdDelete" class="btn danger">Delete</button>
+        <button id="mdBack" class="btn">Back to the library</button>
+        <button id="mdHide" class="btn" hidden>Hide from players</button>
+        <button id="mdShow" class="btn gold">Show to players</button>
+      </div>
+    </div>
+    <p id="mdNote" class="sub mon-note"></p>
+  </div>
+</div>
+
 <script src="js/data.js"></script>
 <script src="js/maps.js"></script>
 <script src="js/kit.js"></script>
@@ -512,6 +557,7 @@ Shade | 18 | 16 | #7a4fd0 | https://example.com/shade.png</pre>
 <script src="js/theme.js"></script>
 <script src="js/journal.js"></script>
 <script src="js/monsters.js"></script>
+<script src="js/media.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

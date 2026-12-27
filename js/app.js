@@ -148,6 +148,8 @@
     const msg = { bmf: 'state', table: S.id, measure: ui.measure, S: { cols: S.cols, rows: S.rows, walls: S.walls, fog: S.fog, initCurrent: S.initCurrent, initAsc: S.initAsc, tiles: S.tiles, props: S.props,
       tokens: S.tokens.map(t => Object.assign({}, t, { hp: 0, sb: '' })), map: { id: S.map.id } } };
     if (sent.src !== S.map.src) { msg.src = S.map.src || null; sent.src = S.map.src; }
+    const rkey = B.media.revealKey();
+    if (sent.reveal !== rkey) { msg.reveal = B.media.reveal(); sent.reveal = rkey; } // the picture shown over the map, sent when it changes
     const akey = S.assets.map(a => a.id).join();
     if (sent.akey !== akey) { msg.assets = S.assets; sent.akey = akey; }
     return msg;
@@ -165,6 +167,7 @@
       else { netTable = S.id; msg = displayMsg(netSent || (netSent = { src: undefined, akey: null })); }
       const r = await B.net.api('display', { method: 'PUT', body: msg });
       if (r && r.resend) { netSent = null; netAgain = true; } // the server restarted and needs the images again
+      if (r && 'reveal' in r) B.media.confirm(r.reveal);
     } catch (e) { netSent = null; } // the next change sends a full picture
     netBusy = false;
     if (netAgain) { netAgain = false; queueNet(); }
@@ -211,11 +214,13 @@
     function apply(d) {
       if (!d || typeof d !== 'object') return;
       if (d.bmf === 'idle') {
+        B.media.present(null);
         S = null; active = false; clearTimeout(hideTimer); hint.textContent = WAIT; hint.hidden = false;
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#08060d'; ctx.fillRect(0, 0, canvas.width, canvas.height);
         return;
       }
       if (d.bmf !== 'state' || !d.S || typeof d.S !== 'object') return;
+      if ('reveal' in d) B.media.present(d.reveal);
       if ('src' in d) keep.src = typeof d.src === 'string' ? d.src : null;
       if (Array.isArray(d.assets)) { keep.assets = d.assets; for (const k of [...bmpCache.keys()]) if (k.indexOf('a:') === 0) bmpCache.delete(k); }
       const id = d.S.map && B.maps.isBuiltIn(d.S.map.id) ? d.S.map.id : keep.src ? 'custom' : 'dungeon';
@@ -332,7 +337,7 @@
     $('btnGotIt').focus();
   }
   function closeHelp() { $('helpDlg').hidden = true; $('modalBack').hidden = true; }
-  const modalOpen = () => !$('modalBack').hidden || B.theme.isOpen() || B.journal.isOpen() || B.mon.isOpen();
+  const modalOpen = () => !$('modalBack').hidden || B.theme.isOpen() || B.journal.isOpen() || B.mon.isOpen() || B.media.isOpen();
 
   function log(text) {
     S.log.push({ t: Date.now(), text });
@@ -1603,7 +1608,7 @@
   }
   /* What the monster library and the token sheet may do to the open table. */
   B.table = {
-    active: () => active && !!S && !DISPLAY, canEdit, toast, addTokens, update: updateToken,
+    active: () => active && !!S && !DISPLAY, canEdit, toast, addTokens, update: updateToken, redisplay: () => queueDisplay(), resendReveal: () => { if (netSent) netSent.reveal = undefined; queueDisplay(); },
     token: id => { const t = tok(id); return t ? Object.assign({}, t) : null; },
     selected: () => { const t = tok(ui.sel); return t ? Object.assign({}, t) : null; },
     rules: () => S.rules,
@@ -2005,6 +2010,7 @@
   }
   async function toLobby() {
     const done = saveNow();
+    B.media.hide(); // a picture shown to the players ends with the table
     active = false; S = null; ui.measure = null; pushDisplay(); queueNet();
     $('table').hidden = true; $('lobby').hidden = false;
     await done; refreshLobby();
@@ -2210,7 +2216,7 @@
   async function serverReady() {
     const info = B.net.info;
     $('loginBox').hidden = true; lobbyActions.hidden = false;
-    B.theme.sync(); B.journal.sync(); B.mon.sync();
+    B.theme.sync(); B.journal.sync(); B.mon.sync(); B.media.load();
     $('storeNote').textContent = 'Tables are saved on the server at ' + location.host + '. Nothing is sent anywhere else.';
     await fetchGroups();
     await migrate(); await refreshLobby();
