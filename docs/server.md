@@ -39,6 +39,8 @@ Other devices open `http://<this computer's address>:8777/` and enter the passwo
 | `--data` | `BMF_DATA` | `data/` in the repository | Folder for tables, groups and the server's secret |
 | | `BMF_PASSWORD` | none | Password that other devices enter |
 | `--no-password` | | off | Allows a network address, or an extra host name, with no password |
+| `--media-file-mb` | `BMF_MEDIA_FILE_MB` | 500 | Largest picture or video the media library takes, in megabytes. |
+| `--media-total-gb` | `BMF_MEDIA_TOTAL_GB` | 20 | Room the media library may use in the data folder, in gigabytes. |
 | `--public-url` | `BMF_PUBLIC_URL` | none | Address other devices use to reach the server, such as `http://192.168.1.20:8777/`. The display link is built from it. Needed when the server cannot see that address: in Docker, through a tunnel, or on a remapped port. The server also answers to that host name, so the option needs a password, as `--allow-host` does |
 | `--allow-host` | `BMF_ALLOW_HOST` | none | Extra host name to answer to, for a reverse proxy. Repeat the option, or separate names with commas in the variable |
 
@@ -57,6 +59,10 @@ Open a table, then the Session tab. It shows an address ending in `?display=1`. 
 
 The display shows what players may see: the map, fog and tokens. Hit points, notes and the log never leave the table window. The display cannot change anything. With a password set, the address carries a display key, so the television needs no password.
 
+## Media library
+
+The library takes PNG, JPEG, WebP and GIF pictures, and MP4 and WebM video. A browser sends a file in pieces of 4 MB, so a proxy in front of the server needs to allow request bodies of 4 MB. Each file is served at `media/<id>` under its stored type. With a password set, that address answers to a signed-in device or to the display key, which the display link already carries. Video plays without sound on the player display.
+
 ## What is stored and where
 
 - `data/tables/<id>.json` holds one saved table each.
@@ -64,6 +70,7 @@ The display shows what players may see: the map, fog and tokens. Hit points, not
 - `data/settings.json` holds the appearance: theme colours, the campaign title and the banner image.
 - `data/journal.json` holds the session notes.
 - `data/monsters.json` holds your own stat blocks and monster pictures. The built-in SRD monsters ship with the app and are not stored here.
+- `data/media/` holds the media library: one file per picture or video, named by its id, and `index.json` with the names, albums and captions.
 - `data/secret` holds a random value. Sign-in tokens and the display key come from it. Delete it to end every sign-in and change the display key.
 
 Back up the `data` folder to back up everything.

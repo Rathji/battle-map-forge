@@ -46,6 +46,7 @@ Opened from a file or a plain web host, the app keeps everything in the browser 
 | `js/theme.js` | Appearance: themes, colours, campaign title and banner image |
 | `js/journal.js` | Session notes: a dated journal for the whole campaign |
 | `js/monsters.js` | The monster library, your own stat blocks and pictures, and the token sheet |
+| `js/media.js` | The media library, and the picture or video shown to the players over the map |
 | `js/srd51.js`, `js/srd52.js` | The built-in monsters for the 2014 and the 2024 rules, built by `tools/build-srd.mjs` |
 | `tools/` | The script that builds the monster lists, and its YAML reader |
 | `js/app.js` | Table state, rendering, input and panels |

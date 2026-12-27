@@ -16,10 +16,15 @@ const plain = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const entries = max => v => plain(v) && Array.isArray(v.entries) && v.entries.length <= max && v.entries.every(plain);
 const DOCS = { settings: plain, journal: entries(600), monsters: entries(4000) };
 /* The journal may hold 600 notes of 16000 characters, and one character can take 4 bytes. */
+/* Party photos, video and scene pictures, kept as files. A browser plays only these types, and each is served under its own stored type. */
+const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/webm'], ALBUMS = ['party', 'scene', 'boss'];
+const MEDIA_CHUNK = 4 * 1024 * 1024, MAX_MEDIA = 5000, MAX_UPLOADS = 8, UPLOAD_IDLE = 60 * 60 * 1000;
+const THUMB = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const DOC_BODY = { settings: MAX_GROUP_BODY, journal: MAX_BODY, monsters: MAX_BODY };
 
 function options(argv, env) {
   const o = { host: env.BMF_HOST || '127.0.0.1', port: Number(env.BMF_PORT) || 8777, data: env.BMF_DATA || path.join(ROOT, 'data'), password: env.BMF_PASSWORD || '', open: false, publicUrl: env.BMF_PUBLIC_URL || '',
+    mediaFileMb: env.BMF_MEDIA_FILE_MB === undefined || env.BMF_MEDIA_FILE_MB === '' ? 500 : Number(env.BMF_MEDIA_FILE_MB), mediaTotalGb: env.BMF_MEDIA_TOTAL_GB === undefined || env.BMF_MEDIA_TOTAL_GB === '' ? 20 : Number(env.BMF_MEDIA_TOTAL_GB),
     allow: (env.BMF_ALLOW_HOST || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean) };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -28,11 +33,15 @@ function options(argv, env) {
     else if (a === '--data') o.data = argv[++i];
     else if (a === '--no-password') o.open = true;
     else if (a === '--public-url') { o.publicUrl = String(argv[++i] || ''); if (!o.publicUrl) throw new Error('--public-url needs an address such as http://192.168.1.20:8777/'); }
+    else if (a === '--media-file-mb') o.mediaFileMb = Number(argv[++i]);
+    else if (a === '--media-total-gb') o.mediaTotalGb = Number(argv[++i]);
     else if (a === '--allow-host') o.allow.push(String(argv[++i] || '').toLowerCase());
     else throw new Error('unknown option ' + a);
   }
   if (!Number.isInteger(o.port) || o.port < 0 || o.port > 65535) throw new Error('--port needs a number from 0 to 65535');
   if (!o.host) throw new Error('--host needs an address');
+  if (!(o.mediaFileMb >= 1 && o.mediaFileMb <= 100000)) throw new Error('--media-file-mb needs a number of megabytes from 1 to 100000');
+  if (!(o.mediaTotalGb >= 1 && o.mediaTotalGb <= 100000)) throw new Error('--media-total-gb needs a number of gigabytes from 1 to 100000');
   if (o.allow.some(h => !/^[a-z0-9.-]{1,253}$/.test(h))) throw new Error('--allow-host needs a plain host name, such as map.example.org');
   if (o.publicUrl) {
     /* The address other devices use, when the server cannot see it: inside a container, behind a tunnel or on a remapped port. */
@@ -81,6 +90,40 @@ async function create(o) {
   const queue = fn => { const p = chain.then(fn); chain = p.catch(() => {}); return p; };
   async function writeFile(file, text) { const tmp = file + '.' + process.pid + '.tmp'; await fsp.writeFile(tmp, text); await fsp.rename(tmp, file); }
 
+  /* The media library: one file per picture or video, and one list that describes them. An upload arrives in pieces into a .part file. */
+  const mediaDir = path.join(o.data, 'media'), mediaList = path.join(mediaDir, 'index.json');
+  const fileMax = Math.round(o.mediaFileMb * 1024 * 1024), totalMax = Math.round(o.mediaTotalGb * 1024 * 1024 * 1024);
+  await fsp.mkdir(mediaDir, { recursive: true });
+  const describe = (src, old) => ({
+    name: String(src.name === undefined ? (old ? old.name : '') : src.name).replace(/\s+/g, ' ').trim().slice(0, 80) || 'Untitled',
+    album: ALBUMS.indexOf(src.album) >= 0 ? src.album : old ? old.album : 'party',
+    caption: typeof src.caption === 'string' ? src.caption.slice(0, 200) : old ? old.caption : ''
+  });
+  let media = [];
+  try {
+    const stored = JSON.parse(await fsp.readFile(mediaList, 'utf8'));
+    for (const e of Array.isArray(stored) ? stored : []) {
+      if (!plain(e) || typeof e.id !== 'string' || !ID.test(e.id) || MEDIA_TYPES.indexOf(e.type) < 0 || media.some(x => x.id === e.id)) continue;
+      const st = await fsp.stat(path.join(mediaDir, e.id)).catch(() => null);
+      if (st && st.isFile()) media.push(Object.assign({ id: e.id, type: e.type, size: st.size, added: Number.isFinite(e.added) ? e.added : 0, thumb: typeof e.thumb === 'string' && e.thumb.length <= 100000 && THUMB.test(e.thumb) ? e.thumb : '' }, describe(e)));
+    }
+  } catch (e) { if (e.code !== 'ENOENT') console.error('the media list was unreadable and starts empty'); }
+  for (const f of await fsp.readdir(mediaDir)) if (f.endsWith('.part')) await fsp.rm(path.join(mediaDir, f), { force: true }); // uploads cut short by a restart
+  const uploads = new Map();
+  const mediaUsed = () => media.reduce((n, e) => n + e.size, 0) + [...uploads.values()].reduce((n, u) => n + u.meta.size, 0);
+  const saveMedia = () => writeFile(mediaList, JSON.stringify(media));
+  async function dropUpload(id) { uploads.delete(id); await fsp.rm(path.join(mediaDir, id + '.part'), { force: true }); }
+  function readRaw(req, limit) {
+    return new Promise((res, rej) => {
+      if (!/^application\/octet-stream\b/i.test(req.headers['content-type'] || '')) return rej(Object.assign(new Error('send the bytes as application/octet-stream'), { code: 415 }));
+      /* Bytes past the limit are read and dropped, so the sender gets an answer. Far past it, the connection is cut. */
+      const parts = []; let size = 0;
+      req.on('data', c => { size += c.length; if (size <= limit) parts.push(c); else { parts.length = 0; if (size > limit + 4 * MEDIA_CHUNK) req.destroy(); } });
+      req.on('end', () => (size > limit ? rej(Object.assign(new Error('too large'), { code: 413 })) : res(Buffer.concat(parts))));
+      req.on('error', rej);
+    });
+  }
+
   const fails = new Map();
   function blocked(ip) { const f = fails.get(ip); if (f && Date.now() - f.at > LOGIN_WINDOW) fails.delete(ip); return (fails.get(ip) || { n: 0 }).n >= LOGIN_TRIES; }
   function failed(ip) { const f = fails.get(ip) || { n: 0, at: Date.now() }; f.n++; fails.set(ip, f); if (fails.size > 5000) fails.clear(); }
@@ -106,6 +149,7 @@ async function create(o) {
       req.on('error', rej);
     });
   }
+  const mb = n => (n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1048576)) + ' MB');
   const authed = req => !o.password || same(sha((req.headers.authorization || '').replace(/^Bearer /, '')), sha(token));
   const lanAddresses = () => Object.values(os.networkInterfaces()).flat().filter(a => a && a.family === 'IPv4' && !a.internal).map(a => a.address);
   const int = (v, lo, hi, d) => (Number.isFinite(+v) ? Math.max(lo, Math.min(hi, Math.round(+v))) : d);
@@ -203,6 +247,62 @@ async function create(o) {
         });
       }
     }
+    if (parts[0] === 'media' && parts.length === 1 && m === 'GET') return send(res, 200, { items: media, used: mediaUsed(), fileMax, totalMax, chunk: MEDIA_CHUNK });
+    if (parts[0] === 'media' && parts.length === 1 && m === 'POST') {
+      const body = await readBody(req, 256 * 1024);
+      if (!plain(body) || MEDIA_TYPES.indexOf(body.type) < 0) return send(res, 415, { error: 'The server keeps PNG, JPEG, WebP and GIF pictures, and MP4 and WebM video.' });
+      if (!Number.isInteger(body.size) || body.size < 1) return send(res, 400, { error: 'The file is empty.' });
+      if (body.size > fileMax) return send(res, 413, { error: 'The file is ' + mb(body.size) + '. The server takes files up to ' + mb(fileMax) + '.' });
+      for (const [id, u] of uploads) if (Date.now() - u.at > UPLOAD_IDLE) await dropUpload(id); // an upload nobody finished
+      if (mediaUsed() + body.size > totalMax) return send(res, 413, { error: 'The file does not fit. The library holds ' + mb(mediaUsed()) + ' of ' + mb(totalMax) + '.' });
+      if (media.length + uploads.size >= MAX_MEDIA) return send(res, 507, { error: 'The library holds ' + MAX_MEDIA + ' files, which is its limit.' });
+      if (uploads.size >= MAX_UPLOADS) return send(res, 429, { error: 'Too many files are arriving at once. Try again in a minute.' });
+      const id = crypto.randomBytes(12).toString('hex');
+      const meta = Object.assign({ id, type: body.type, size: body.size, added: Date.now(), thumb: typeof body.thumb === 'string' && body.thumb.length <= 100000 && THUMB.test(body.thumb) ? body.thumb : '' }, describe(body));
+      uploads.set(id, { meta, have: 0, at: Date.now(), busy: false });
+      await fsp.writeFile(path.join(mediaDir, id + '.part'), '');
+      return send(res, 200, { id, chunk: MEDIA_CHUNK });
+    }
+    if (parts[0] === 'media' && parts.length === 3 && parts[2] === 'data' && m === 'PUT') {
+      const id = parts[1], u = uploads.get(id);
+      if (!u) return send(res, 404, { error: 'This upload is not open. Start the file again.' });
+      /* Each piece names where it starts. A piece that arrives twice, out of turn or beside another is refused, and the answer says how much the server holds. */
+      if (u.busy || Number(url.searchParams.get('offset')) !== u.have) return send(res, 409, { error: 'out of step', have: u.have });
+      u.busy = true;
+      try {
+        const data = await readRaw(req, Math.min(MEDIA_CHUNK, u.meta.size - u.have));
+        if (!data.length) return send(res, 400, { error: 'an empty piece' });
+        await fsp.appendFile(path.join(mediaDir, id + '.part'), data);
+        u.have += data.length; u.at = Date.now();
+        if (u.have < u.meta.size) return send(res, 200, { have: u.have });
+        return await queue(async () => {
+          await fsp.rename(path.join(mediaDir, id + '.part'), path.join(mediaDir, id));
+          uploads.delete(id); media.unshift(u.meta);
+          await saveMedia();
+          send(res, 200, { have: u.have, done: true });
+        });
+      } finally { u.busy = false; }
+    }
+    if (parts[0] === 'media' && parts.length === 2) {
+      const id = parts[1];
+      if (!ID.test(id)) return send(res, 400, { error: 'bad media id' });
+      if (m === 'PUT') {
+        const body = await readBody(req, 64 * 1024);
+        return queue(async () => {
+          const e = media.find(x => x.id === id);
+          if (!e || !plain(body)) return send(res, e ? 400 : 404, { error: e ? 'send a name, a caption or an album' : 'no such file' });
+          Object.assign(e, describe(body, e));
+          await saveMedia();
+          send(res, 200, { ok: true });
+        });
+      }
+      if (m === 'DELETE') return queue(async () => {
+        if (uploads.has(id)) await dropUpload(id);
+        if (media.some(x => x.id === id)) { media = media.filter(x => x.id !== id); await saveMedia(); await fsp.rm(path.join(mediaDir, id), { force: true }); }
+        if (display && display.reveal && display.reveal.id === id) { display.reveal = null; broadcast({ bmf: 'state', table: display.table, S: display.S, measure: display.measure, reveal: null }); } // a deleted picture leaves the players' screen
+        send(res, 200, { ok: true });
+      });
+    }
     if (parts[0] === 'display' && parts.length === 1 && m === 'PUT') {
       const msg = await readBody(req, MAX_BODY);
       const table = msg && typeof msg.table === 'string' ? msg.table : '';
@@ -212,14 +312,41 @@ async function create(o) {
         display = null; broadcast({ bmf: 'idle' }); return send(res, 200, { ok: true });
       }
       if (msg.bmf !== 'state' || !msg.S || typeof msg.S !== 'object') return send(res, 400, { error: 'not a display message' });
+      /* The picture shown over the map travels as the id of a file in the library. It stays until a message changes it. */
+      if ('reveal' in msg && !(msg.reveal === null || (plain(msg.reveal) && typeof msg.reveal.id === 'string' && ID.test(msg.reveal.id)))) return send(res, 400, { error: 'not a display message' });
       /* Images travel only when they change. The server asks for them again after a restart, and when another table takes over the display. */
       const whole = 'src' in msg && Array.isArray(msg.assets);
       if ((!display || display.table !== table) && !whole) return send(res, 200, { resend: true });
-      display = { bmf: 'state', table, S: msg.S, measure: msg.measure || null, src: 'src' in msg ? msg.src : display.src, assets: Array.isArray(msg.assets) ? msg.assets : display.assets };
+      const reveal = 'reveal' in msg ? (msg.reveal ? { id: msg.reveal.id, kind: msg.reveal.kind === 'video' ? 'video' : 'image', caption: typeof msg.reveal.caption === 'string' ? msg.reveal.caption.slice(0, 200) : '' } : null) : display && display.table === table ? display.reveal || null : null;
+      display = { bmf: 'state', table, S: msg.S, measure: msg.measure || null, src: 'src' in msg ? msg.src : display.src, assets: Array.isArray(msg.assets) ? msg.assets : display.assets, reveal };
+      if ('reveal' in msg) msg.reveal = reveal;
       broadcast(msg);
       return send(res, 200, { ok: true });
     }
     send(res, 404, { error: 'not found' });
+  }
+
+  /* One library file, by its id. The display key in the address opens it, so a television needs no password. A range request lets a video seek. */
+  async function mediaFile(req, res, url, id) {
+    const key = url.searchParams.get('k') || '';
+    if (o.password && !authed(req) && !same(sha(key), sha(displayKey))) return send(res, 401, { error: 'This address is not valid.' });
+    const e = ID.test(id) ? media.find(x => x.id === id) : null;
+    if (!e || (req.method !== 'GET' && req.method !== 'HEAD')) return send(res, 404, { error: 'not found' });
+    const head = { 'content-type': e.type, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; sandbox" };
+    let start = 0, end = e.size - 1, code = 200;
+    const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (r && (r[1] || r[2])) {
+      if (r[1]) { start = Number(r[1]); if (r[2]) end = Math.min(end, Number(r[2])); } else start = Math.max(0, e.size - Number(r[2]));
+      if (!(start <= end) || start >= e.size) { res.writeHead(416, Object.assign(head, { 'content-range': 'bytes */' + e.size })); return res.end(); }
+      code = 206; head['content-range'] = 'bytes ' + start + '-' + end + '/' + e.size;
+    }
+    head['content-length'] = end - start + 1;
+    res.writeHead(code, head);
+    if (req.method === 'HEAD') return res.end();
+    const s = fs.createReadStream(path.join(mediaDir, id), { start, end });
+    s.on('error', () => res.destroy());
+    res.on('close', () => s.destroy());
+    s.pipe(res);
   }
 
   async function file(req, res, url) {
@@ -242,7 +369,8 @@ async function create(o) {
     /* A page on another site can aim a browser at a local address under its own name. A local-only server answers to local names alone. */
     const name = String(req.headers.host || '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
     if (local && LOOPBACK.indexOf(name) < 0 && o.allow.indexOf(name.toLowerCase()) < 0) return send(res, 403, { error: 'wrong host name' });
-    const run = url.pathname === '/api' || url.pathname.indexOf('/api/') === 0 ? api : file;
+    const mid = /^\/media\/([^/]+)$/.exec(url.pathname);
+    const run = mid ? (rq, rs, u) => mediaFile(rq, rs, u, mid[1]) : url.pathname === '/api' || url.pathname.indexOf('/api/') === 0 ? api : file;
     run(req, res, url).catch(e => { if (!res.headersSent) send(res, e.code >= 400 && e.code < 500 ? e.code : 500, { error: e.code >= 400 && e.code < 500 ? e.message : 'server error' }); else res.end(); if (!(e.code >= 400 && e.code < 500)) console.error(e); });
   });
   server.on('close', () => { clearInterval(beat); for (const v of viewers) v.end(); });
@@ -259,6 +387,7 @@ if (require.main === module) {
     console.log('Battle-Map-Forge is at http://' + (local ? 'localhost' : o.host === '0.0.0.0' ? 'this-computer' : o.host) + ':' + port + '/');
     if (o.publicUrl) console.log('Other devices use ' + o.publicUrl);
     console.log('Tables are kept in ' + o.data);
+    console.log('The media library takes files up to ' + o.mediaFileMb + ' MB and ' + o.mediaTotalGb + ' GB in all.');
     console.log(local ? 'Only this computer can connect. See docs/server.md to open it to other devices.' : o.password ? 'Other devices need the password.' : 'No password is set. Anyone who can reach this address can read and change the tables.');
   })().catch(e => { console.error(e.message); process.exit(1); });
 }
