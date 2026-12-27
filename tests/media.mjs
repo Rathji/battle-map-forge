@@ -4,7 +4,8 @@ import { createRequire } from 'node:module';
 import { mkdtempSync, readdirSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { randomUUID, randomBytes } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { crc32, deflateSync } from 'node:zlib';
 
 const { create, options } = createRequire(import.meta.url)('../server/server.js');
 const OUT = process.argv[2] || '.shots';
@@ -28,7 +29,9 @@ const call = async (base, path, opt = {}) => {
   let body = null; try { body = JSON.parse(buf.toString('utf8')); } catch (e) { /* a file */ }
   return { status: res.status, body, buf, head: res.headers };
 };
-const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+/* A small real PNG, built here so the file holds no long literal. */
+const chunk = (type, data) => { const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8); out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body) >>> 0, body.length + 4); return out; };
+const PNG = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', Buffer.from([0, 0, 0, 4, 0, 0, 0, 4, 8, 2, 0, 0, 0])), chunk('IDAT', deflateSync(Buffer.alloc(4 * 13, 120))), chunk('IEND', Buffer.alloc(0))]);
 const MAKE = (name, type, album, w) => `(async()=>{const c=document.createElement('canvas');c.width=${w || 640};c.height=360;const x=c.getContext('2d');x.fillStyle='#a33';x.fillRect(0,0,c.width,360);x.fillStyle='#fc6';x.fillRect(40,40,200,120);const bl=await new Promise(r=>c.toBlob(r,'image/png'));await BMF.media.add([new File([bl],${JSON.stringify(name)},{type:${JSON.stringify(type)}})],${JSON.stringify(album)});return BMF.media.items().map(i=>({id:i.id,name:i.name,album:i.album,type:i.type,thumb:!!i.thumb,src:typeof i.src}))})()`;
 
 try {
@@ -88,10 +91,10 @@ try {
   ok('limits can be set on the command line', options(['--media-file-mb', '50', '--media-total-gb', '2'], {}).mediaFileMb === 50 && options(['--media-total-gb', '2'], {}).mediaTotalGb === 2);
 
   /* ---------- With a password ---------- */
-  const secret = randomUUID();
-  const site = await serve({ BMF_PASSWORD: secret });
+  const pw = randomUUID(); // a throwaway value for this run
+  const site = await serve({ BMF_PASSWORD: pw });
   ok('the library needs the password', (await call(site.url, 'api/media')).status === 401 && (await call(site.url, 'api/media', { method: 'POST', body: { name: 'x', type: 'image/png', size: 5 } })).status === 401);
-  const token = (await call(site.url, 'api/login', { method: 'POST', body: { password: secret } })).body.token;
+  const token = (await call(site.url, 'api/login', { method: 'POST', body: { password: pw } })).body.token;
   const lid = (await call(site.url, 'api/media', { method: 'POST', token, body: { name: 'Locked', type: 'image/png', size: PNG.length } })).body.id;
   ok('pieces need the password', (await call(site.url, 'api/media/' + lid + '/data?offset=0', { method: 'PUT', raw: PNG })).status === 401);
   await call(site.url, 'api/media/' + lid + '/data?offset=0', { method: 'PUT', token, raw: PNG });
@@ -101,7 +104,7 @@ try {
   /* ---------- The library in a browser, and the players' screen ---------- */
   const a = await launch(9346); browsers.push(a);
   await a.goto(site.url); await a.sleep(600);
-  await a.ev(`(()=>{document.getElementById('loginPass').value=${JSON.stringify(secret)};document.getElementById('loginBox').requestSubmit();})()`); await a.sleep(900);
+  await a.ev(`(()=>{document.getElementById('loginPass').value=${JSON.stringify(pw)};document.getElementById('loginBox').requestSubmit();})()`); await a.sleep(900);
   await a.ev(`document.getElementById('btnGotIt').click()`);
   await a.ev(`document.getElementById('btnMedia').click()`); await a.sleep(400);
   ok('the library opens empty and names the limits', (await a.ev(`!document.getElementById('mediaBack').hidden && document.querySelector('#mdGrid .empty').textContent`)).startsWith('No pictures yet') && /0 files, .* of 20\.0 GB used\. One file may be up to 500 MB\./.test(await a.ev(`document.getElementById('mdUsage').textContent`)), await a.ev(`document.getElementById('mdUsage').textContent`));
