@@ -182,12 +182,11 @@
     return r;
   }
   /* The server names the picture it holds after each display message. A different answer means another device deleted the one on show. */
-  /* When the file is still in the library, the picture is sent once more, so the server and this screen agree. At most once in five seconds, so two devices on one table cannot keep each other busy. */
+  /* The library is read again, which hides a deleted picture here. When the file is still there, the picture is sent once more, so the server and this screen agree. That resend runs at most once in five seconds, so two devices on one table cannot keep each other busy. */
   let confirmed = 0;
   function confirm(id) {
-    if (!shown || shown.id === id || loading || Date.now() - confirmed < 5000) return;
-    confirmed = Date.now();
-    load().then(() => { if (shown && B.table) B.table.resendReveal(); });
+    if (!shown || shown.id === id || loading) return;
+    load().then(() => { if (shown && B.table && Date.now() - confirmed >= 5000) { confirmed = Date.now(); B.table.resendReveal(); } });
   }
   const revealKey = () => { const r = reveal(); return r ? r.id + '|' + r.caption : ''; };
   /* On the player display: fades the picture in over the map, or out. Only a picture inside the message, or a file of this server by its id, is ever loaded. */

@@ -320,7 +320,7 @@ async function create(o) {
       }
       if (m === 'DELETE') return queue(async () => {
         if (uploads.has(id)) await dropUpload(id);
-        if (media.some(x => x.id === id)) { media = media.filter(x => x.id !== id); await fsp.rm(path.join(mediaDir, id), { force: true }); await saveMedia(); } // the file goes first, so a stop in between cannot bring it back as a recovered file
+        if (media.some(x => x.id === id)) { await fsp.rm(path.join(mediaDir, id), { force: true }); media = media.filter(x => x.id !== id); await saveMedia(); } // the file goes first, so a stop in between cannot bring it back as a recovered file
         if (display && display.reveal && display.reveal.id === id) { display.reveal = null; broadcast({ bmf: 'state', table: display.table, S: display.S, measure: display.measure, reveal: null }); } // a deleted picture leaves the players' screen
         send(res, 200, { ok: true });
       });

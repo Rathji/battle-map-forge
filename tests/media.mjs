@@ -96,12 +96,12 @@ try {
   const racer = (await call(roomy.url, 'api/media', { method: 'POST', body: { name: 'Racer', type: 'image/png', size: PNG.length } })).body.id;
   /* Half of the piece is sent, the delete runs, then the rest arrives. */
   const u = new URL(roomy.url + 'api/media/' + racer + '/data?offset=0');
+  let del = { status: 0 };
   const piece = await new Promise((res, rej) => {
     const q = http.request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method: 'PUT', headers: { 'content-type': 'application/octet-stream', 'content-length': PNG.length } }, a => { a.resume(); a.on('end', () => res({ status: a.statusCode })); });
     q.on('error', rej);
-    q.write(PNG.subarray(0, 20), async () => { await new Promise(r => setTimeout(r, 150)); await call(roomy.url, 'api/media/' + racer, { method: 'DELETE' }); q.end(PNG.subarray(20)); });
+    q.write(PNG.subarray(0, 20), async () => { await new Promise(r => setTimeout(r, 150)); del = await call(roomy.url, 'api/media/' + racer, { method: 'DELETE' }); q.end(PNG.subarray(20)); });
   });
-  const del = { status: 200 };
   await new Promise(res => setTimeout(res, 200));
   const left = readdirSync(join(roomy.data, 'media')).filter(f => f.startsWith(racer));
   const listed = (await call(roomy.url, 'api/media')).body.items.some(x => x.id === racer);
