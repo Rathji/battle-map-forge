@@ -167,6 +167,7 @@
       else { netTable = S.id; msg = displayMsg(netSent || (netSent = { src: undefined, akey: null })); }
       const r = await B.net.api('display', { method: 'PUT', body: msg });
       if (r && r.resend) { netSent = null; netAgain = true; } // the server restarted and needs the images again
+      if (r && 'reveal' in r) B.media.confirm(r.reveal);
     } catch (e) { netSent = null; } // the next change sends a full picture
     netBusy = false;
     if (netAgain) { netAgain = false; queueNet(); }

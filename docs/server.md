@@ -70,7 +70,7 @@ The library takes PNG, JPEG, WebP and GIF pictures, and MP4 and WebM video. A br
 - `data/settings.json` holds the appearance: theme colours, the campaign title and the banner image.
 - `data/journal.json` holds the session notes.
 - `data/monsters.json` holds your own stat blocks and monster pictures. The built-in SRD monsters ship with the app and are not stored here.
-- `data/media/` holds the media library: one file per picture or video, named by its id, and `index.json` with the names, albums and captions.
+- `data/media/` holds the media library: one file per picture or video, named by its id, and `index.json` with the names, albums and captions. When that list cannot be read, the server keeps a copy as `index.damaged.json` and lists the files again by their content, under the name Recovered file.
 - `data/secret` holds a random value. Sign-in tokens and the display key come from it. Delete it to end every sign-in and change the display key.
 
 Back up the `data` folder to back up everything.

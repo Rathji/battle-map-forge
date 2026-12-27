@@ -32,7 +32,7 @@
     return out.sort((a, b) => b.added - a.added);
   }
 
-  let items = [], usage = null, view = 'list', album = 'all', cur = null, shown = null, busy = false, armed = 0, metaTimer = 0, loading = null;
+  let items = [], usage = null, view = 'list', album = 'all', cur = null, shown = null, busy = false, armed = 0, metaTimer = 0, pending = null, loading = null;
   const note = (text, bad) => { const n = $('mdNote'); if (n) { n.textContent = text; n.classList.toggle('err', !!bad); } };
   const isVideo = it => VIDEO.test(it.type);
   const key = () => { const k = B.net && B.net.info && B.net.info.displayKey; return k && KEY.test(k) ? k : ''; };
@@ -181,6 +181,8 @@
     if (online()) { if (key()) r.k = key(); } else r.src = it.src;
     return r;
   }
+  /* The server names the picture it holds after each display message. A different answer means another device deleted the one on show. */
+  function confirm(id) { if (shown && shown.id !== id && !loading) load().then(() => { if (shown && B.table) B.table.redisplay(); }); }
   const revealKey = () => { const r = reveal(); return r ? r.id + '|' + r.caption : ''; };
   /* On the player display: fades the picture in over the map, or out. Only a picture inside the message, or a file of this server by its id, is ever loaded. */
   function present(r) {
@@ -251,6 +253,7 @@
   function openItem(id) {
     const it = items.find(x => x.id === id);
     if (!it) return;
+    flush();
     cur = id; showView('item');
     const img = $('mdImg'), vid = $('mdVid'), video = isVideo(it);
     img.hidden = video; vid.hidden = !video;
@@ -261,25 +264,30 @@
     note('');
     renderItem();
   }
-  function showList() { const v = $('mdVid'); if (v) { v.pause(); v.removeAttribute('src'); } cur = null; showView('list'); render(); }
+  function showList() { flush(); const v = $('mdVid'); if (v) { v.pause(); v.removeAttribute('src'); } cur = null; showView('list'); render(); }
   /* Name, caption and album save a moment after the last keystroke. */
   function metaChanged() {
     const it = items.find(x => x.id === cur);
     if (!it) return;
     it.name = $('mdName').value.replace(/\s+/g, ' ').trim().slice(0, 80) || 'Untitled'; it.caption = $('mdCaption').value.slice(0, 200); it.album = Object.prototype.hasOwnProperty.call(ALBUMS, $('mdAlbum').value) ? $('mdAlbum').value : it.album;
     if (shown && shown.id === it.id && (shown.caption !== it.caption || shown.name !== it.name)) { shown.caption = it.caption; shown.name = it.name; chip(); if (B.table) B.table.redisplay(); }
-    const id = it.id, body = { name: it.name, caption: it.caption, album: it.album };
+    pending = { id: it.id, body: { name: it.name, caption: it.caption, album: it.album } };
     clearTimeout(metaTimer);
-    metaTimer = setTimeout(async () => {
-      try { if (online()) await B.net.api('media/' + id, { method: 'PUT', body }); else if (!(await keepLocal())) throw new Error('This browser has no room left.'); note(online() ? 'Saved on the server.' : 'Saved in this browser.'); }
-      catch (e) { note('Not saved: ' + e.message, true); }
-    }, 500);
+    metaTimer = setTimeout(flush, 500);
+  }
+  /* Sends the waiting change now. Opening another file, going back or closing calls it, so one file's change never cancels another's. */
+  async function flush() {
+    clearTimeout(metaTimer);
+    const p = pending; pending = null;
+    if (!p) return;
+    try { if (online()) await B.net.api('media/' + p.id, { method: 'PUT', body: p.body }); else if (!(await keepLocal())) throw new Error('This browser has no room left.'); note(online() ? 'Saved on the server.' : 'Saved in this browser.'); }
+    catch (e) { note('Not saved: ' + e.message, true); }
   }
   async function remove() {
     const it = items.find(x => x.id === cur);
     if (!it) return;
     if (Date.now() - armed > 4000) { armed = Date.now(); $('mdDelete').textContent = 'Press again to delete'; return; }
-    clearTimeout(metaTimer);
+    if (pending && pending.id === it.id) { clearTimeout(metaTimer); pending = null; } else flush();
     try {
       if (online()) await B.net.api('media/' + it.id, { method: 'DELETE' });
       items = items.filter(x => x.id !== it.id);
@@ -298,7 +306,7 @@
     showList();
     load();
   }
-  function close() { const v = $('mdVid'); if (v) { v.pause(); v.removeAttribute('src'); } if ($('mediaBack')) $('mediaBack').hidden = true; cur = null; }
+  function close() { flush(); const v = $('mdVid'); if (v) { v.pause(); v.removeAttribute('src'); } if ($('mediaBack')) $('mediaBack').hidden = true; cur = null; }
 
   function init() {
     if (!$('mediaBack')) return;
@@ -315,8 +323,9 @@
     $('mediaBack').addEventListener('pointerdown', e => { if (e.target === $('mediaBack')) close(); });
     document.addEventListener('keydown', e => { if (e.key === 'Escape' && isOpen()) { e.stopPropagation(); close(); } }, true);
     if (!online()) load();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && shown && online()) load(); }); // another device may have deleted the picture on show
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 
-  B.media = { open, close, isOpen, load, add, show: id => { const it = items.find(x => x.id === id); if (it) show(it); }, hide, reveal, revealKey, present, clean, items: () => items, shown: () => shown, usage: () => usage, ALBUMS };
+  B.media = { open, close, isOpen, load, add, show: id => { const it = items.find(x => x.id === id); if (it) show(it); }, hide, reveal, revealKey, confirm, present, clean, items: () => items, shown: () => shown, usage: () => usage, ALBUMS };
 })();

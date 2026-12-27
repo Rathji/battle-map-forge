@@ -107,12 +107,30 @@ async function create(o) {
       const st = await fsp.stat(path.join(mediaDir, e.id)).catch(() => null);
       if (st && st.isFile()) media.push(Object.assign({ id: e.id, type: e.type, size: st.size, added: Number.isFinite(e.added) ? e.added : 0, thumb: typeof e.thumb === 'string' && e.thumb.length <= 100000 && THUMB.test(e.thumb) ? e.thumb : '' }, describe(e)));
     }
-  } catch (e) { if (e.code !== 'ENOENT') console.error('the media list was unreadable and starts empty'); }
-  for (const f of await fsp.readdir(mediaDir)) if (f.endsWith('.part')) await fsp.rm(path.join(mediaDir, f), { force: true }); // uploads cut short by a restart
+  } catch (e) {
+    if (e.code !== 'ENOENT') { console.error('The media list was unreadable. A copy is kept as index.damaged.json and the files are listed again by their content.'); await fsp.copyFile(mediaList, path.join(mediaDir, 'index.damaged.json')).catch(() => { /* nothing to copy */ }); }
+  }
+  /* A file with no entry is listed again when its first bytes name a type the library keeps. Any other file still counts toward the room used. */
+  let strayBytes = 0;
+  for (const f of await fsp.readdir(mediaDir)) {
+    const full = path.join(mediaDir, f);
+    if (f.endsWith('.part')) { await fsp.rm(full, { force: true }); continue; } // uploads cut short by a restart
+    if (!ID.test(f) || media.some(x => x.id === f)) continue;
+    const st = await fsp.stat(full).catch(() => null);
+    if (!st || !st.isFile()) continue;
+    const fh = await fsp.open(full, 'r'), b = Buffer.alloc(12);
+    try { await fh.read(b, 0, 12, 0); } finally { await fh.close(); }
+    const hex = b.toString('hex'), tag = b.toString('latin1');
+    const type = hex.startsWith('89504e470d0a1a0a') ? 'image/png' : hex.startsWith('ffd8ff') ? 'image/jpeg' : tag.startsWith('GIF8') ? 'image/gif' : tag.startsWith('RIFF') && tag.slice(8) === 'WEBP' ? 'image/webp' : tag.slice(4, 8) === 'ftyp' ? 'video/mp4' : hex.startsWith('1a45dfa3') ? 'video/webm' : '';
+    if (type && st.size && media.length < MAX_MEDIA) media.push({ id: f, type, size: st.size, added: Math.round(st.mtimeMs), thumb: '', name: 'Recovered file', album: 'party', caption: '' });
+    else strayBytes += st.size;
+  }
+  media.sort((a, b) => b.added - a.added);
   const uploads = new Map();
-  const mediaUsed = () => media.reduce((n, e) => n + e.size, 0) + [...uploads.values()].reduce((n, u) => n + u.meta.size, 0);
+  const mediaUsed = () => strayBytes + media.reduce((n, e) => n + e.size, 0) + [...uploads.values()].reduce((n, u) => n + u.meta.size, 0);
   const saveMedia = () => writeFile(mediaList, JSON.stringify(media));
-  async function dropUpload(id) { uploads.delete(id); await fsp.rm(path.join(mediaDir, id + '.part'), { force: true }); }
+  /* A piece may be on its way while its upload is dropped. The mark tells that piece to remove what it wrote. */
+  async function dropUpload(id) { const u = uploads.get(id); if (u) u.dropped = true; uploads.delete(id); await fsp.rm(path.join(mediaDir, id + '.part'), { force: true }); }
   function readRaw(req, limit) {
     return new Promise((res, rej) => {
       if (!/^application\/octet-stream\b/i.test(req.headers['content-type'] || '')) return rej(Object.assign(new Error('send the bytes as application/octet-stream'), { code: 415 }));
@@ -272,10 +290,14 @@ async function create(o) {
       try {
         const data = await readRaw(req, Math.min(MEDIA_CHUNK, u.meta.size - u.have));
         if (!data.length) return send(res, 400, { error: 'an empty piece' });
+        const gone = async () => { await fsp.rm(path.join(mediaDir, id + '.part'), { force: true }); send(res, 404, { error: 'This upload is not open. Start the file again.' }); };
+        if (u.dropped) return await gone();
         await fsp.appendFile(path.join(mediaDir, id + '.part'), data);
+        if (u.dropped) return await gone();
         u.have += data.length; u.at = Date.now();
         if (u.have < u.meta.size) return send(res, 200, { have: u.have });
         return await queue(async () => {
+          if (u.dropped) return gone();
           await fsp.rename(path.join(mediaDir, id + '.part'), path.join(mediaDir, id));
           uploads.delete(id); media.unshift(u.meta);
           await saveMedia();
@@ -317,11 +339,11 @@ async function create(o) {
       /* Images travel only when they change. The server asks for them again after a restart, and when another table takes over the display. */
       const whole = 'src' in msg && Array.isArray(msg.assets);
       if ((!display || display.table !== table) && !whole) return send(res, 200, { resend: true });
-      const reveal = 'reveal' in msg ? (msg.reveal ? { id: msg.reveal.id, kind: msg.reveal.kind === 'video' ? 'video' : 'image', caption: typeof msg.reveal.caption === 'string' ? msg.reveal.caption.slice(0, 200) : '' } : null) : display && display.table === table ? display.reveal || null : null;
+      const reveal = 'reveal' in msg ? (msg.reveal && media.some(x => x.id === msg.reveal.id) ? { id: msg.reveal.id, kind: msg.reveal.kind === 'video' ? 'video' : 'image', caption: typeof msg.reveal.caption === 'string' ? msg.reveal.caption.slice(0, 200) : '' } : null) : display && display.table === table ? display.reveal || null : null;
       display = { bmf: 'state', table, S: msg.S, measure: msg.measure || null, src: 'src' in msg ? msg.src : display.src, assets: Array.isArray(msg.assets) ? msg.assets : display.assets, reveal };
       if ('reveal' in msg) msg.reveal = reveal;
       broadcast(msg);
-      return send(res, 200, { ok: true });
+      return send(res, 200, { ok: true, reveal: reveal ? reveal.id : null }); // the sender learns when another device deleted the picture on show
     }
     send(res, 404, { error: 'not found' });
   }
@@ -333,6 +355,7 @@ async function create(o) {
     const e = ID.test(id) ? media.find(x => x.id === id) : null;
     if (!e || (req.method !== 'GET' && req.method !== 'HEAD')) return send(res, 404, { error: 'not found' });
     const head = { 'content-type': e.type, 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'; sandbox" };
+    if (!e.size) { res.writeHead(200, Object.assign(head, { 'content-length': 0 })); return res.end(); } // an emptied file has no range to read
     let start = 0, end = e.size - 1, code = 200;
     const r = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     if (r && (r[1] || r[2])) {

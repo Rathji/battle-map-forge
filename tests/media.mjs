@@ -1,7 +1,7 @@
 // The media library: the server's file store on its own, then the library and the picture shown to the players in two browsers, then the browser-only library.
 import { launch } from './cdp.mjs';
 import { createRequire } from 'node:module';
-import { mkdtempSync, readdirSync, existsSync } from 'node:fs';
+import { mkdtempSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -51,6 +51,7 @@ try {
   ok('more bytes than announced are refused', (await call(open.url, 'api/media/' + pid + '/data?offset=0', { method: 'PUT', raw: Buffer.concat([PNG, PNG]) })).status === 413);
   r = await call(open.url, 'api/media/' + pid + '/data?offset=0', { method: 'PUT', raw: PNG.subarray(0, 30) });
   ok('a first piece is kept', r.status === 200 && r.body.have === 30 && !r.body.done, r.body);
+  ok('the unfinished copy is on disk and is not served', existsSync(join(open.data, 'media', pid + '.part')) && (await call(open.url, 'media/' + pid + '.part')).status === 404);
   r = await call(open.url, 'api/media/' + pid + '/data?offset=0', { method: 'PUT', raw: PNG.subarray(0, 30) });
   ok('a piece sent twice is refused', r.status === 409 && r.body.have === 30, r.body);
   r = await call(open.url, 'api/media/' + pid + '/data?offset=30', { method: 'PUT', raw: PNG.subarray(30) });
@@ -66,7 +67,7 @@ try {
   r = await call(open.url, 'media/' + pid, { headers: { range: 'bytes=-5' } });
   ok('a range from the end returns the tail', r.status === 206 && r.buf.equals(PNG.subarray(PNG.length - 5)));
   ok('a range past the end is refused', (await call(open.url, 'media/' + pid, { headers: { range: 'bytes=9999-' } })).status === 416);
-  ok('only library ids are served', (await call(open.url, 'media/index.json')).status === 404 && (await call(open.url, 'media/..%2Fsecret')).status === 404 && (await call(open.url, 'media/' + pid + '.part')).status === 404);
+  ok('only library ids are served', (await call(open.url, 'media/index.json')).status === 404 && (await call(open.url, 'media/..%2Fsecret')).status === 404);
   ok('a new name, caption and album are kept', (await call(open.url, 'api/media/' + pid, { method: 'PUT', body: { name: 'Old red', caption: 'x'.repeat(300), album: 'nowhere' } })).status === 200);
   r = (await call(open.url, 'api/media')).body.items[0];
   ok('the caption is cut to length and an unknown album is ignored', r.name === 'Old red' && r.caption.length === 200 && r.album === 'boss', r);
@@ -84,7 +85,30 @@ try {
   const small = await serve({ BMF_MEDIA_FILE_MB: '1', BMF_MEDIA_TOTAL_GB: '1' });
   r = await call(small.url, 'api/media', { method: 'POST', body: { name: 'Big', type: 'video/mp4', size: 1048577 } });
   ok('a file over the limit is refused with both sizes', r.status === 413 && /up to 1 MB/.test(r.body.error), r.body);
-  ok('a file that would pass the total is refused', (await call(small.url, 'api/media', { method: 'POST', body: { name: 'Huge', type: 'video/mp4', size: 2 * 1073741824 } })).status === 413);
+  const roomy = await serve({ BMF_MEDIA_FILE_MB: '5000', BMF_MEDIA_TOTAL_GB: '1' });
+  r = await call(roomy.url, 'api/media', { method: 'POST', body: { name: 'Huge', type: 'video/mp4', size: 2 * 1073741824 } });
+  ok('a file under the file limit that passes the total is refused', r.status === 413 && /does not fit\. The library holds/.test(r.body.error), r.body);
+  /* An open upload holds its room, so two that together pass the total are not both accepted. */
+  const first = await call(roomy.url, 'api/media', { method: 'POST', body: { name: 'A', type: 'video/mp4', size: 700 * 1048576 } });
+  ok('room held by an open upload counts', first.status === 200 && (await call(roomy.url, 'api/media', { method: 'POST', body: { name: 'B', type: 'video/mp4', size: 700 * 1048576 } })).status === 413);
+  /* Deleting an upload while a piece is arriving: the piece must not bring the file back. */
+  const racer = (await call(roomy.url, 'api/media', { method: 'POST', body: { name: 'Racer', type: 'image/png', size: PNG.length } })).body.id;
+  const [piece, del] = await Promise.all([call(roomy.url, 'api/media/' + racer + '/data?offset=0', { method: 'PUT', raw: PNG }), call(roomy.url, 'api/media/' + racer, { method: 'DELETE' })]);
+  await new Promise(res => setTimeout(res, 200));
+  const left = readdirSync(join(roomy.data, 'media')).filter(f => f.startsWith(racer));
+  const listed = (await call(roomy.url, 'api/media')).body.items.some(x => x.id === racer);
+  ok('a piece that crosses a delete leaves nothing half made', del.status === 200 && ((piece.status === 404 && !listed && left.length === 0) || (piece.status === 200 && !listed && left.length === 0)), [piece.status, listed, left]);
+  /* A damaged list: finished files are listed again from their content, and a copy of the list is kept. */
+  const hurt = await serve();
+  const hid = (await call(hurt.url, 'api/media', { method: 'POST', body: { name: 'Keeper', type: 'image/png', size: PNG.length } })).body.id;
+  await call(hurt.url, 'api/media/' + hid + '/data?offset=0', { method: 'PUT', raw: PNG });
+  await new Promise(res => hurt.server.close(res));
+  writeFileSync(join(hurt.data, 'media', 'index.json'), '[{"id":"' + hid + '","ty');
+  writeFileSync(join(hurt.data, 'media', 'stray1'), 'not a picture at all');
+  const healed = await serve({}, hurt.data);
+  r = (await call(healed.url, 'api/media')).body;
+  ok('a damaged list is kept aside and its files are listed again', r.items.length === 1 && r.items[0].id === hid && r.items[0].type === 'image/png' && r.items[0].name === 'Recovered file' && existsSync(join(hurt.data, 'media', 'index.damaged.json')), r.items);
+  ok('a file of no known kind is not served and still counts as room used', r.used === PNG.length + 20 && (await call(healed.url, 'media/stray1')).status === 404, r.used);
   let threw = 0;
   for (const bad of [['--media-file-mb', '0'], ['--media-total-gb', 'lots']]) try { options(['--data', small.data].concat(bad), {}); } catch (e) { threw++; }
   ok('limits that are no numbers stop the start', threw === 2);
@@ -168,6 +192,13 @@ try {
   const shownNow = await d.ev(`!document.getElementById('reveal').hidden`);
   await call(site.url, 'api/media/' + pic, { method: 'DELETE', token }); await a.sleep(1500);
   ok('a picture deleted from another device leaves the display', shownNow && await d.ev(`document.getElementById('reveal').hidden`));
+  ok('the dungeon master is told at the next change', await (async () => { await a.ev(`BMF.debug.addCustomText('Wolf | 11')`); await a.sleep(1800); return a.ev(`BMF.media.shown()===null && document.getElementById('revealChip').hidden`); })());
+  /* Two files edited one after the other within the save delay: both changes must reach the server. */
+  list = await a.ev(MAKE('One.png', 'image/png', 'scene')); list = await a.ev(MAKE('Two.png', 'image/png', 'scene'));
+  const one = list.find(x => x.name === 'One').id, two = list.find(x => x.name === 'Two').id;
+  await a.ev(`(()=>{const set=(id,v)=>{document.querySelector('#mdGrid .mtile[data-id="'+id+'"]').click();const e=document.getElementById('mdCaption');e.value=v;e.dispatchEvent(new Event('input'));document.getElementById('mdBack').click()};BMF.media.open({album:'all'});set('${one}','first');set('${two}','second');BMF.media.close()})()`); await a.sleep(1200);
+  r = (await call(site.url, 'api/media', { token })).body.items;
+  ok('quick edits to two files are both saved', r.find(x => x.id === one).caption === 'first' && r.find(x => x.id === two).caption === 'second', r.map(x => [x.name, x.caption]));
   /* Leaving the table ends the reveal. */
   list = await a.ev(MAKE('Camp.png', 'image/png', 'party'));
   await a.ev(`BMF.media.show('${list[0].id}')`); await a.sleep(1300);
